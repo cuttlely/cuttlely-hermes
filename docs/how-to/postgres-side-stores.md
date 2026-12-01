@@ -39,6 +39,14 @@ The container needs a writable scratch directory on each host. A restricted Open
 
 An existing separate server-settings database still needs its original `CUTTLELY_SERVER_SETTINGS_POSTGRES_URL` and a matching backup. Retain any active rotation configuration, queue service, external runtime settings and identity-provider credentials. [Operator authority and settings](./instance-operator.md#keep-authority-and-settings-when-a-container-is-replaced) · [First owner](./sign-in.md#from-host-configuration).
 
+### PostgreSQL TLS with a supplied CA
+
+Set `DATABASE_SSL=true` for TLS. When supplying a CA with `DATABASE_SSL_KEY_BASE64`, set `DATABASE_REJECT_UNAUTHORIZED=true` explicitly to verify the certificate and hostname in the Python session store. The supplied-CA path disables both checks for any other value, including an unset value.
+
+With Python 3.14, a CA that lacks the certificate-signing Key Usage can fail strict verification even if Basic Constraints mark it as a CA. Ask the database provider or CA issuer for a conforming chain, then retry with verification enabled. [Python TLS verification defaults](https://docs.python.org/3.14/library/ssl.html#ssl.create_default_context)
+
+An error mentioning `scramp.make_channel_binding` indicates a separate driver dependency mismatch. For a source installation, rerun `bash scripts/setup-hermes.sh` from a checkout containing the updated driver pin. Container deployments get the pin when the image is rebuilt from that checkout.
+
 ## Update an existing installation
 
 **Staying on SQLite.** Stop writers, take a consistent off-host backup of the database, key and application directories, update the image or launcher, and reattach the same volume and host settings. Check readiness, sign in with an existing account, open a saved flow and run it. Keep the volume on subsequent upgrades.

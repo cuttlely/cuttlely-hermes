@@ -2,6 +2,10 @@
 
 Step-by-step guides for building, installing, signing in and running Cuttlely. Each guide covers one task. The full docs index, with the reference pages, is the [Docs overview](../README.md).
 
+## New in 1.8.1
+
+This Hermes maintenance release fixes PostgreSQL TLS connections. [TLS configuration](./postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
+
 ## New in 1.8.0
 
 Use **Stop all jobs** in **Server Settings → Database → Upgrade storage** to pause new work and follow the live progress of a PostgreSQL cutover. [Storage upgrade and recovery](./postgres-side-stores.md#before-the-upgrade).

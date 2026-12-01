@@ -1,6 +1,6 @@
 # Docker
 
-The install is the repository root `docker-compose.yml`. It runs the published image, `ghcr.io/cuttlely/cuttlely`. When that image cannot be pulled, Compose builds the root `Dockerfile` from your checkout instead. The app database is SQLite. Compose does not start Postgres.
+The install is the repository root `docker-compose.yml`. It runs the published image, `ghcr.io/cuttlely/cuttlely-hermes`. When that image cannot be pulled, Compose builds the root `Dockerfile` from your checkout instead. The app database is SQLite. Compose does not start Postgres.
 
 ## Updating the image or moving off the volume
 
@@ -39,12 +39,12 @@ Postgres is [from-source.md](./from-source.md): `DATABASE_TYPE=postgres` plus `D
 The [instance operator](./instance-operator.md), signed in as an active organization owner, can also switch from the browser: **Admin**, then **Server Settings**, then **Database**, then **Switch database**. It tests the new database first, says whether it is empty or already has Cuttlely data, explains how you sign in afterwards, and asks you to type `RESTART`. Nothing is copied between databases, and **Switch back** returns to the previous one. A database set in `.env` or the compose file shows as set by the host and can only be changed there.
 
 ```bash
-git clone https://github.com/cuttlely/cuttlely.git
-cd cuttlely
+git clone https://github.com/cuttlely/cuttlely-hermes.git
+cd cuttlely-hermes
 docker compose up -d
 ```
 
-Compose pulls `ghcr.io/cuttlely/cuttlely:latest`. If it cannot pull it, Compose prints a warning and builds the image from your checkout, which takes several minutes the first time.
+Compose pulls `ghcr.io/cuttlely/cuttlely-hermes:latest`. If it cannot pull it, Compose prints a warning and builds the image from your checkout, which takes several minutes the first time.
 
 ## Access-key recovery
 
@@ -54,27 +54,29 @@ An empty rollout value leaves the saved mode effective and unlocked; an empty ig
 
 ## Install with npm
 
-With Node.js 20 or newer and Docker running:
+Use the Docker image `ghcr.io/cuttlely/cuttlely-hermes:1.8.1` for this maintenance release. The shared npm launcher targets `ghcr.io/cuttlely/cuttlely`.
 
-The version pin in these examples selects the `1.8.0` maintenance release. The 1.7.0 security-exception upgrade requirements still apply.
+For a legacy launcher installation, use Node.js 20 or newer and Docker:
 
-```bash
-npx cuttlely start
-```
-
-`npx cuttlely` pulls `ghcr.io/cuttlely/cuttlely`, tagged with the same version as the `cuttlely` package you ran, unless you pass `--tag`. It stores data in the Docker volume `cuttlely-data`, publishes port 43117, and opens [http://localhost:43117](http://localhost:43117) when `/api/v1/ping` answers `pong`. This is the same image Compose pulls. Compose keeps its data in the volume `cuttlely_cuttlely-data`. `cuttlely start` keeps its data in the volume `cuttlely-data`.
+The legacy example pins the previously published `1.8.0` launcher and image. The 1.7.0 security-exception upgrade requirements still apply.
 
 ```bash
-npx cuttlely stop
-npx cuttlely status
-npx cuttlely logs
-npx cuttlely upgrade
-npx cuttlely start --port 8080 --tag 1.8.0 --env-file .env --no-open
+npx cuttlely@1.8.0 start
 ```
 
-`--port` is the host and container port (default `43117`). `--tag` selects the image tag (default is the package version; `latest` follows the newest release, and a version such as `1.8.0` pins one). `--env-file` is passed to Docker for extra settings such as `CUTTLELY_ANALYST`. `--no-open` prints the URL and skips the browser. A global install is `npm install -g cuttlely`, then `cuttlely start`.
+`npx cuttlely` pulls `ghcr.io/cuttlely/cuttlely`, tagged with the same version as the `cuttlely` package you ran, unless you pass `--tag`. It stores data in the Docker volume `cuttlely-data`, publishes port 43117, and opens [http://localhost:43117](http://localhost:43117) when `/api/v1/ping` answers `pong`. Compose keeps its data in the volume `cuttlely_cuttlely-data`. `cuttlely start` keeps its data in the volume `cuttlely-data`.
 
-If Docker is missing or not running, the command says so and links to this page. The first account is the same as Compose: the one-time setup link is in `npx cuttlely logs`.
+```bash
+npx cuttlely@1.8.0 stop
+npx cuttlely@1.8.0 status
+npx cuttlely@1.8.0 logs
+npx cuttlely@1.8.0 upgrade
+npx cuttlely@1.8.0 start --port 8080 --tag 1.8.0 --env-file .env --no-open
+```
+
+`--port` is the host and container port (default `43117`). `--tag` selects the image tag (default is the package version; `latest` follows the newest release, and a version such as `1.8.0` pins one). `--env-file` is passed to Docker for extra settings such as `CUTTLELY_ANALYST`. `--no-open` prints the URL and skips the browser. A global install is `npm install -g cuttlely@1.8.0`, then `cuttlely start`.
+
+If Docker is missing or not running, the command says so and links to this page. The first account is the same as Compose: the one-time setup link is in `npx cuttlely@1.8.0 logs`.
 
 ### Watch it start
 
@@ -100,7 +102,7 @@ The image and the main-server Compose probes use a 15-second interval, 5-second 
 
 -   **Render:** set **Health Check Path** to `/api/v1/ping/live`, as in `render.yaml`; check strict readiness separately before agent traffic. [Render guide](./render.md).
 -   **Docker Compose:** `docker compose exec cuttlely curl -fsS http://127.0.0.1:43117/api/v1/ping/live`; the supplied main-server services retain `restart: unless-stopped` or `always`.
--   **Plain Docker:** `docker run -d --restart unless-stopped -p 43117:43117 -v cuttlely-data:/var/cuttlely 'ghcr.io/cuttlely/cuttlely:<version>'`. Plain `docker run` should use `--restart unless-stopped`. The image's recovery loop restarts the agent runtime in place without exiting the container; the restart policy covers the container process if it exits.
+-   **Plain Docker:** `docker run -d --restart unless-stopped -p 43117:43117 -v cuttlely-data:/var/cuttlely 'ghcr.io/cuttlely/cuttlely-hermes:<version>'`. Plain `docker run` should use `--restart unless-stopped`. The image's recovery loop restarts the agent runtime in place without exiting the container; the restart policy covers the container process if it exits.
 -   **VM behind nginx/Caddy:** probe `http://127.0.0.1:43117/api/v1/ping/live` for service restart decisions with a failure budget of at least a few minutes (the image uses 15 s × 20); use strict `/api/v1/ping` for agent routing while keeping UI/recovery traffic available. [Reverse proxy guide](./reverse-proxy.md).
 
 On the starting page after an in-place restart, liveness can already answer 200 while sign-in and `/api` still answer 503. Wait for startup to finish before signing in or calling the API.
@@ -115,9 +117,9 @@ Verify custom gateway probe paths and timing after upgrading; these do not chang
 
 ## Image versions
 
-Each release is published as `ghcr.io/cuttlely/cuttlely:X.Y.Z`, and the newest release is also `:latest`. The [changelog](../../CHANGELOG.md) lists what changed in each one.
+Each release is published as `ghcr.io/cuttlely/cuttlely-hermes:X.Y.Z`, and the newest release is also `:latest`. The [changelog](../../CHANGELOG.md) lists what changed in each one.
 
--   **Pin a release.** Set `CUTTLELY_IMAGE=ghcr.io/cuttlely/cuttlely:X.Y.Z` in `.env`, for example `ghcr.io/cuttlely/cuttlely:1.8.0`, then run `docker compose up -d`.
+-   **Pin a release.** Set `CUTTLELY_IMAGE=ghcr.io/cuttlely/cuttlely-hermes:X.Y.Z` in `.env`, for example `ghcr.io/cuttlely/cuttlely-hermes:1.8.1`, then run `docker compose up -d`.
 -   **Move to the newest release.** Run `docker compose pull`, then `docker compose up -d`. Back up the volume first and read the release's upgrade notes in the changelog. [Upgrading Cuttlely](../upgrading.md) has the backup, upgrade and roll back steps.
 -   **Build your own checkout.** Run `docker compose up -d --build`. The build is tagged with the `CUTTLELY_IMAGE` name, so set `CUTTLELY_IMAGE=cuttlely:local` in `.env` to keep it apart from the published image. [Smaller images](#smaller-images) covers leaving Chromium, optional node packs, or the geolocation database out of that build.
 
@@ -196,35 +198,35 @@ SQLite is `/var/cuttlely/data/database.sqlite` on the named volume `cuttlely-dat
 
 Copy `.env.example` to `.env` only to change a default. `.env` is gitignored.
 
-| Variable                           | Default                            | Notes                                                                                                                                                                                                                                                                                    |
-| ---------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`                             | `43117`                            | Host and container.                                                                                                                                                                                                                                                                      |
-| `HOST`                             | `0.0.0.0`                          |                                                                                                                                                                                                                                                                                          |
-| `DATABASE_TYPE`                    | unset (SQLite)                     | App database. Compose does not set it. Compose does not start Postgres.                                                                                                                                                                                                                  |
-| `DATABASE_PATH`                    | `/var/cuttlely/data`               | Directory. The file inside it is `database.sqlite`.                                                                                                                                                                                                                                      |
-| `CUTTLELY_ANALYST`                 | unset                              | Set `auto` to give each workspace its own analyst store, `analyst-<tag>.db` beside the app file. Auto mode can create and change tables. An explicit Postgres URL is read-only.                                                                                                          |
-| `SECRETKEY_PATH`                   | `/var/cuttlely/data`               | `encryption.key` and auth-secret files.                                                                                                                                                                                                                                                  |
-| `BLOB_STORAGE_PATH`                | `/var/cuttlely/storage`            | Uploads.                                                                                                                                                                                                                                                                                 |
-| `CUTTLELY_DATA_DIR`                | `/var/cuttlely`                    | Harness records and `harness-queue.sqlite`.                                                                                                                                                                                                                                              |
-| `CUTTLELY_HERMES_HOME`             | `/var/cuttlely/hermes`             | Agent runtime state. `HERMES_HOME` matches it.                                                                                                                                                                                                                                           |
-| `CUTTLELY_ETL_DIR`                 | `/var/cuttlely/etl`                | ETL sqlite and files.                                                                                                                                                                                                                                                                    |
-| `CUTTLELY_VERSIONS`                | unset                              | Version history is on. Set `CUTTLELY_VERSIONS=off` in `.env`, then `docker compose up -d`, to turn it off. [History settings](../reference/versioning-settings.md).                                                                                                                      |
-| `CUTTLELY_DRAFTS`                  | unset                              | Drafts are on. Set `CUTTLELY_DRAFTS=off` in `.env`, then `docker compose up -d`, to save to Live. [History settings](../reference/versioning-settings.md).                                                                                                                               |
-| `CUTTLELY_OTEL_TRACES`             | unset (off)                        | `.env` is passed into the container. `true` sends traces. Anything else sends nothing. [Run traces](./observability.md).                                                                                                                                                                 |
-| `CUTTLELY_OTEL_TRACES_ENDPOINT`    | unset                              | Collector address from `.env`. Inside the container, use `host.docker.internal` or a Compose service name, not `localhost`.                                                                                                                                                              |
-| `CUTTLELY_OTEL_TRACES_PROTOCOL`    | unset (`http` in the server)       | `http`, `grpc`, or `proto`. Passed from `.env`.                                                                                                                                                                                                                                          |
-| `CUTTLELY_OTEL_TRACES_CONTENT`     | unset (off)                        | **Sensitive.** Adds the question and the answer, the model prompt and reply, tool arguments and results, analyst SQL when the detail still has it, and the analyst run-card preview. A specialist span's content input is the run-card task, at most 200 characters. Passed from `.env`. |
-| `CUTTLELY_OTEL_TRACES_CONTENT_MAX` | unset (`4000` in the server)       | **Sensitive.** Characters kept per content attribute. `0` is no limit, which sends the full question and answer text to your collector. Use it only with a collector you trust. Passed from `.env`.                                                                                      |
-| `METRICS_SERVICE_NAME`             | unset (`cuttlely` on traces)       | Service name on each trace. Blank in `.env` is unset, so traces use `cuttlely` and the admin field stays editable.                                                                                                                                                                       |
-| `LOG_PATH`                         | `/var/cuttlely/logs`               | Server log files. **Admin** > **Logs** reads this directory for an owner or a role with `logs:view`. Presets use a range token on the server clock. Custom hour stamps are read as server-local hours. Redaction runs on the joined text.                                                |
-| `CUTTLELY_LOCAL_ADMIN`             | `true`                             | Enables the owner account endpoint. The owner password form appears while Local is the durable active method and local users are off. Blank keeps the setting on. Set `false` for a WorkOS deployment. [Sign in](./sign-in.md).                                                          |
-| `CUTTLELY_INSTALL`                 | `docker`                           | Set by Compose so the start script knows this is Docker and keeps the local account on by default. Leave it as it is.                                                                                                                                                                    |
-| `CUTTLELY_SERVICE_NAME`            | `cuttlely`                         | Compose service name the setup page uses in `docker compose logs`. Leave it as the service name in this file.                                                                                                                                                                            |
-| `HTTP_KEEP_ALIVE_TIMEOUT_MS`       | `65000`                            | Idle HTTP connections stay open for proxy reuse. Keep a proxy's upstream idle timeout below this value. [Reverse proxy guide](./reverse-proxy.md).                                                                                                                                       |
-| `HTTP_HEADERS_TIMEOUT_MS`          | `66000`                            | Time allowed for request headers. It must stay above the keep-alive timeout.                                                                                                                                                                                                             |
-| `FLOWISE_SECRETKEY_OVERWRITE`      | unset                              | Leave unset unless you want your own key. Never commit it.                                                                                                                                                                                                                               |
-| `CUTTLELY_SECRETKEY_OVERWRITE`     | unset                              | The same key. If both are set and the values differ, Cuttlely refuses to start. Never commit it.                                                                                                                                                                                         |
-| `CUTTLELY_IMAGE`                   | `ghcr.io/cuttlely/cuttlely:latest` | The image Compose pulls, and the tag a local build gets. Pin a release with `:X.Y.Z`.                                                                                                                                                                                                    |
+| Variable                           | Default                                   | Notes                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                             | `43117`                                   | Host and container.                                                                                                                                                                                                                                                                      |
+| `HOST`                             | `0.0.0.0`                                 |                                                                                                                                                                                                                                                                                          |
+| `DATABASE_TYPE`                    | unset (SQLite)                            | App database. Compose does not set it. Compose does not start Postgres.                                                                                                                                                                                                                  |
+| `DATABASE_PATH`                    | `/var/cuttlely/data`                      | Directory. The file inside it is `database.sqlite`.                                                                                                                                                                                                                                      |
+| `CUTTLELY_ANALYST`                 | unset                                     | Set `auto` to give each workspace its own analyst store, `analyst-<tag>.db` beside the app file. Auto mode can create and change tables. An explicit Postgres URL is read-only.                                                                                                          |
+| `SECRETKEY_PATH`                   | `/var/cuttlely/data`                      | `encryption.key` and auth-secret files.                                                                                                                                                                                                                                                  |
+| `BLOB_STORAGE_PATH`                | `/var/cuttlely/storage`                   | Uploads.                                                                                                                                                                                                                                                                                 |
+| `CUTTLELY_DATA_DIR`                | `/var/cuttlely`                           | Harness records and `harness-queue.sqlite`.                                                                                                                                                                                                                                              |
+| `CUTTLELY_HERMES_HOME`             | `/var/cuttlely/hermes`                    | Agent runtime state. `HERMES_HOME` matches it.                                                                                                                                                                                                                                           |
+| `CUTTLELY_ETL_DIR`                 | `/var/cuttlely/etl`                       | ETL sqlite and files.                                                                                                                                                                                                                                                                    |
+| `CUTTLELY_VERSIONS`                | unset                                     | Version history is on. Set `CUTTLELY_VERSIONS=off` in `.env`, then `docker compose up -d`, to turn it off. [History settings](../reference/versioning-settings.md).                                                                                                                      |
+| `CUTTLELY_DRAFTS`                  | unset                                     | Drafts are on. Set `CUTTLELY_DRAFTS=off` in `.env`, then `docker compose up -d`, to save to Live. [History settings](../reference/versioning-settings.md).                                                                                                                               |
+| `CUTTLELY_OTEL_TRACES`             | unset (off)                               | `.env` is passed into the container. `true` sends traces. Anything else sends nothing. [Run traces](./observability.md).                                                                                                                                                                 |
+| `CUTTLELY_OTEL_TRACES_ENDPOINT`    | unset                                     | Collector address from `.env`. Inside the container, use `host.docker.internal` or a Compose service name, not `localhost`.                                                                                                                                                              |
+| `CUTTLELY_OTEL_TRACES_PROTOCOL`    | unset (`http` in the server)              | `http`, `grpc`, or `proto`. Passed from `.env`.                                                                                                                                                                                                                                          |
+| `CUTTLELY_OTEL_TRACES_CONTENT`     | unset (off)                               | **Sensitive.** Adds the question and the answer, the model prompt and reply, tool arguments and results, analyst SQL when the detail still has it, and the analyst run-card preview. A specialist span's content input is the run-card task, at most 200 characters. Passed from `.env`. |
+| `CUTTLELY_OTEL_TRACES_CONTENT_MAX` | unset (`4000` in the server)              | **Sensitive.** Characters kept per content attribute. `0` is no limit, which sends the full question and answer text to your collector. Use it only with a collector you trust. Passed from `.env`.                                                                                      |
+| `METRICS_SERVICE_NAME`             | unset (`cuttlely` on traces)              | Service name on each trace. Blank in `.env` is unset, so traces use `cuttlely` and the admin field stays editable.                                                                                                                                                                       |
+| `LOG_PATH`                         | `/var/cuttlely/logs`                      | Server log files. **Admin** > **Logs** reads this directory for an owner or a role with `logs:view`. Presets use a range token on the server clock. Custom hour stamps are read as server-local hours. Redaction runs on the joined text.                                                |
+| `CUTTLELY_LOCAL_ADMIN`             | `true`                                    | Enables the owner account endpoint. The owner password form appears while Local is the durable active method and local users are off. Blank keeps the setting on. Set `false` for a WorkOS deployment. [Sign in](./sign-in.md).                                                          |
+| `CUTTLELY_INSTALL`                 | `docker`                                  | Set by Compose so the start script knows this is Docker and keeps the local account on by default. Leave it as it is.                                                                                                                                                                    |
+| `CUTTLELY_SERVICE_NAME`            | `cuttlely`                                | Compose service name the setup page uses in `docker compose logs`. Leave it as the service name in this file.                                                                                                                                                                            |
+| `HTTP_KEEP_ALIVE_TIMEOUT_MS`       | `65000`                                   | Idle HTTP connections stay open for proxy reuse. Keep a proxy's upstream idle timeout below this value. [Reverse proxy guide](./reverse-proxy.md).                                                                                                                                       |
+| `HTTP_HEADERS_TIMEOUT_MS`          | `66000`                                   | Time allowed for request headers. It must stay above the keep-alive timeout.                                                                                                                                                                                                             |
+| `FLOWISE_SECRETKEY_OVERWRITE`      | unset                                     | Leave unset unless you want your own key. Never commit it.                                                                                                                                                                                                                               |
+| `CUTTLELY_SECRETKEY_OVERWRITE`     | unset                                     | The same key. If both are set and the values differ, Cuttlely refuses to start. Never commit it.                                                                                                                                                                                         |
+| `CUTTLELY_IMAGE`                   | `ghcr.io/cuttlely/cuttlely-hermes:latest` | The image Compose pulls, and the tag a local build gets. Pin a release with `:X.Y.Z`.                                                                                                                                                                                                    |
 
 Queue files under `docker/` are not this install. They build this repository and do not pull an image. See [docker/README.md](../../docker/README.md).
 
@@ -247,7 +249,7 @@ services:
             CUSTOM_MCP_ALLOWED_ABSOLUTE_SCRIPT_PATHS: ${CUSTOM_MCP_ALLOWED_ABSOLUTE_SCRIPT_PATHS:-}
 ```
 
-Then set them in your `.env` and restart. The rest of this example is for Compose or `docker run -v` only. Those commands can bind-mount a host script and a data directory. `npx cuttlely start` cannot: it only mounts the named volume `cuttlely-data` at `/var/cuttlely`, it has no extra volume flags, and there is no easy way to put host files into that volume. If you need a custom stdio script, switch to Compose or `docker run` with `-v`. `--env-file` still works on the CLI for environment variables; it does not add mounts.
+Then set them in your `.env` and restart. The rest of this example is for Compose or `docker run -v` only. Those commands can bind-mount a host script and a data directory. `npx cuttlely@1.8.0 start` cannot: it only mounts the named volume `cuttlely-data` at `/var/cuttlely`, it has no extra volume flags, and there is no easy way to put host files into that volume. If you need a custom stdio script, switch to Compose or `docker run` with `-v`. `--env-file` still works on the CLI for environment variables; it does not add mounts.
 
 ```bash
 CUSTOM_MCP_PROTOCOL=stdio

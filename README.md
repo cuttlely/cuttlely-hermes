@@ -9,23 +9,26 @@ English | [日本語](./README.ja.md) | [한국어](./README.ko.md) | [繁體中
 
 # Cuttlely
 
-[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/releases/latest)
+[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely-hermes)](https://github.com/cuttlely/cuttlely-hermes/releases/latest)
 [![License](https://img.shields.io/github/license/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/blob/main/LICENSE.md)
-[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely/pkgs/container/cuttlely)
-[![npm](https://img.shields.io/npm/v/cuttlely)](https://www.npmjs.com/package/cuttlely)
-[![CI](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml)
+[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely--hermes-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely-hermes/pkgs/container/cuttlely-hermes)
+[![CI](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml)
 
 Context-aware agent orchestration. Open source, Apache-2.0.
 
 Cuttlely lets you build AI agent teams visually, and each agent gets only the context it needs, so you see what every run uses and costs before you publish. Replay real questions on Live and a draft, side by side, before anything changes.
 
 ```bash
-npx cuttlely start
+git clone https://github.com/cuttlely/cuttlely-hermes.git
+cd cuttlely-hermes
+docker compose up -d
 ```
 
-Node 20+ and Docker
+This repository maintains Cuttlely 1.8 with the Hermes runtime. [Cuttlely 2.x](https://github.com/cuttlely/cuttlely) uses the CHROMATA native runtime.
 
 [Get started in 10 minutes](https://cuttlely.com/quickstart/) · [Star on GitHub](https://github.com/cuttlely/cuttlely) · [Already have flows? Bring them over](https://cuttlely.com/flowise/)
+
+**1.8.1 fixes PostgreSQL TLS connections in the Hermes runtime.** [PostgreSQL TLS settings](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
 
 **1.8.0 lets instance operators stop jobs and follow PostgreSQL storage upgrade progress.** [Upgrade guide](./docs/upgrading.md#upgrading-to-180).
 
@@ -51,7 +54,7 @@ Node 20+ and Docker
 
 **1.7.6 improves imported agent teams and local user administration.** **Import & verify** chooses safe date, calendar and numeric samples for saved queries, and you can test an unpublished harness before its first Publish. **User Management** adds password reset links, Disable/Reactivate controls and **View team access**. Pending invitations show their real status and their team role can be changed without inviting the person again. [Import and verify](./docs/how-to/import-verify.md) · [Manage users and teams](./docs/how-to/users-without-authkit.md). [Model cost estimates](./docs/reference/model-list.md) include the current Together AI Kimi K3 standard rates.
 
-Latest stable is **1.8.0**. Pin image `1.8.0` or install `cuttlely@1.8.0`. [1.8.0 release notes](https://github.com/cuttlely/cuttlely/releases/tag/v1.8.0) · [Changelog](./CHANGELOG.md).
+Latest stable on the Hermes maintenance line is **1.8.1**. Use `ghcr.io/cuttlely/cuttlely-hermes:1.8.1`. [Release notes](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1) · [Changelog](./CHANGELOG.md).
 
 **1.7.0 is a security-exception release. If you're upgrading from an earlier version, it needs action.** Back up the database, encryption key and settings, then read [operator onboarding and recovery](./docs/how-to/instance-operator.md) before you deploy, so you don't lock yourself out of browser administration. The full checklist, including the host-log claim, `CUTTLELY_INSTANCE_OPERATOR`, and access-key enforcement staying off by default, is in [Upgrade warnings](./docs/upgrading.md) (section "1.7.0 security-exception upgrade") and the [changelog](./CHANGELOG.md). The setup code creates only the first account, and only when local sign-in is already on at the host (Docker and `npx cuttlely start` turn this on by default). It cannot configure the service, and it does not designate the instance operator. [Sign in](./docs/how-to/sign-in.md) · [Your first 10 minutes](#your-first-10-minutes).
 
@@ -234,32 +237,24 @@ You need Docker and one model key. The steps use OpenAI. Any chat model provider
 1. Get Cuttlely and start it:
 
     ```bash
-    git clone https://github.com/cuttlely/cuttlely.git
-    cd cuttlely
+    git clone https://github.com/cuttlely/cuttlely-hermes.git
+    cd cuttlely-hermes
     docker compose up -d
     ```
 
     Compose pulls the published Cuttlely image. If it cannot pull it, Compose builds the image from your checkout instead, which takes several minutes the first time, and each long build step says which of four it is. `docker compose ps` shows `(health: starting)` until Cuttlely is ready, then `(healthy)`. Opening [http://localhost:43117](http://localhost:43117) early shows a **Cuttlely is starting** page that opens Cuttlely by itself.
 
-    With Node 20+ and Docker you can skip the clone: `npx cuttlely start` pulls the image and runs it:
-
-    ```bash
-    npx cuttlely start
-    ```
-
-    That pulls `ghcr.io/cuttlely/cuttlely` and opens [http://localhost:43117](http://localhost:43117) when it is ready. [Install with npm](./docs/how-to/docker.md#install-with-npm) has `stop`, `status`, `logs` and `upgrade`.
-
     No Docker? [Build from source](./docs/how-to/from-source.md) with Node 24 (`.nvmrc` pins 24.15.0). Native macOS and Windows source installs cannot save or compile agent profiles. Run Cuttlely with Docker there.
 
-2. When it is up, the server prints a ready block with a one-time setup link and a setup code. That code creates only the first account, and only when local sign-in is already on at the host. Docker and `npx cuttlely start` turn this on by default. Show the code with:
+2. When it is up, the server prints a ready block with a one-time setup link and a setup code. That code creates only the first account, and only when local sign-in is already on at the host. The Docker image turns this on by default. Show the code with:
 
     ```bash
     docker compose logs cuttlely | grep "Setup code"
     ```
 
-    Started with `npx cuttlely start`? Run `npx cuttlely logs` instead. Times in the server log, including the setup code expiry, are in UTC.
+    Times in the server log, including the setup code expiry, are in UTC.
 
-    Nothing yet? It is still starting. Run the command again in a few seconds. `npx cuttlely logs` shows the boot log when you need to see why (Compose: `docker compose logs cuttlely`). If sign-in is not on at the host, see [Sign in](./docs/how-to/sign-in.md).
+    Nothing yet? It is still starting. Run the command again in a few seconds. `docker compose logs cuttlely` shows the boot log. If sign-in is not on at the host, see [Sign in](./docs/how-to/sign-in.md).
 
 3. Open the link and create your account. The password needs at least 8 characters, including a lowercase letter, an uppercase letter, a digit and a special character. You are signed in and land on **Chatflows**. This creates only that first account; it does not designate the instance operator. Claiming the operator is a later, separate step: [Designate the instance operator](./docs/how-to/instance-operator.md).
 4. Try the demo. **Chatflows** shows a **Try the demo** card while you have no chatflows. Once a flow is saved, that card shows only under **Harness · Agent Team**. Select **Add a model key**, choose **OpenAI API**, give it a name, paste the key, and select **Add**. The key is stored encrypted. Then select **Try the demo**: a ready-made customer care team opens with its chat open. Select the first starter question, a complaint about a late espresso machine. The run card shows Harness Prime sending the work to customer and operations at the same time, then to policy once operations has finished, and the answer gives the decision, the reply to the customer, the actions and the evidence. All the data is made up. [Try the demo](./docs/how-to/try-the-demo.md) shows each step, and the bakery quickstart on the same card.
@@ -273,7 +268,7 @@ Next: [put a pipeline behind your team](./docs/how-to/etl.md), [give a specialis
 
 ## Guides
 
--   [Docker](./docs/how-to/docker.md). Install and run Cuttlely in one container on SQLite. `npx cuttlely` starts the same image.
+-   [Docker](./docs/how-to/docker.md). Install and run Cuttlely in one container on SQLite.
 -   [Build from source and run the dev server](./docs/how-to/from-source.md). Build Cuttlely yourself, run it, and change the code with live reload.
 -   [Harnesses](./docs/how-to/harnesses.md). Build an agent team, try it, and call it from a chatflow.
 -   [Context and tokens](./docs/how-to/context-and-tokens.md). How a team keeps each prompt to the job in front of it, and where a run shows the tokens it used.

@@ -9,23 +9,26 @@
 
 # Cuttlely
 
-[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/releases/latest)
+[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely-hermes)](https://github.com/cuttlely/cuttlely-hermes/releases/latest)
 [![License](https://img.shields.io/github/license/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/blob/main/LICENSE.md)
-[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely/pkgs/container/cuttlely)
-[![npm](https://img.shields.io/npm/v/cuttlely)](https://www.npmjs.com/package/cuttlely)
-[![CI](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml)
+[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely--hermes-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely-hermes/pkgs/container/cuttlely-hermes)
+[![CI](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml)
 
 コンテキスト認識型エージェントオーケストレーション。オープンソース、Apache-2.0。
 
 Cuttlely では、AI エージェントチームをビジュアルに構築でき、各エージェントには必要なコンテキストだけが渡るので、公開前にすべての実行の使用量とコストを確認できます。何かが変わる前に、実際の質問を Live と下書きで並べて再実行できます。
 
 ```bash
-npx cuttlely start
+git clone https://github.com/cuttlely/cuttlely-hermes.git
+cd cuttlely-hermes
+docker compose up -d
 ```
 
-Node 20+ と Docker
+このリポジトリは Hermes ランタイムを使う Cuttlely 1.8 を保守します。[Cuttlely 2.x](https://github.com/cuttlely/cuttlely) は CHROMATA ネイティブランタイムを使います。
 
 [10 分で始める](https://cuttlely.com/quickstart/) · [GitHub でスターを付ける](https://github.com/cuttlely/cuttlely) · [フローをお持ちですか？持ち込めます](https://cuttlely.com/flowise/)
+
+**1.8.1 では Hermes の PostgreSQL TLS 接続を修正しました。** [PostgreSQL TLS の設定](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca)。
 
 **1.8.0 では、インスタンスの運用担当者がジョブを停止し、PostgreSQL ストレージのアップグレードの進行状況を確認できます。** [アップグレードガイド](./docs/upgrading.md#upgrading-to-180).
 
@@ -51,7 +54,7 @@ Node 20+ と Docker
 
 **1.7.6 では、インポートしたエージェントチームの検証とローカルユーザーの管理を改善しました。** **Import & verify** は保存済みクエリの日付・期間・数値のテスト値を安全に選び、未公開の harness は最初の Publish 前に試せます。**User Management** にはパスワード再設定リンク、Disable/Reactivate、**View team access** が加わりました。保留中の招待は正しい状態で表示され、再招待せずにチームのロールを変更できます。[インポートと検証](./docs/how-to/import-verify.md) · [ユーザーとチームの管理](./docs/how-to/users-without-authkit.md)。 [モデルの費用見積もり](./docs/reference/model-list.md)には Together AI Kimi K3 の現在の標準料金を反映しました。
 
-最新の安定版は **1.8.0** です。イメージ `1.8.0` を指定するか、`cuttlely@1.8.0` をインストールしてください。[1.8.0 のリリースノート](https://github.com/cuttlely/cuttlely/releases/tag/v1.8.0) · [変更履歴](./CHANGELOG.md)。
+最新の安定版は **1.8.1** です。`ghcr.io/cuttlely/cuttlely-hermes:1.8.1` を指定してください。[リリースノート](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1) · [変更履歴](./CHANGELOG.md)。
 
 **1.7.0 はセキュリティ例外リリースです。以前のバージョンからアップグレードする場合は、作業が必要です。** データベース、暗号化キー、設定をバックアップし、ブラウザー管理から締め出されないように、デプロイ前に[オペレーターの指定と復旧](./docs/how-to/instance-operator.md)を読んでください。ホストログのワンタイムコードによる申請、`CUTTLELY_INSTANCE_OPERATOR`、アクセスキーの適用が既定でオフのままであることなど、チェックリストの全体は[アップグレード時の注意](./docs/upgrading.md)（「1.7.0 security-exception upgrade」の節）と[変更履歴](./CHANGELOG.md)にあります。セットアップコードが作成するのは最初のアカウントだけで、ホスト側のローカルサインインがあらかじめオンになっている必要があります（Docker と `npx cuttlely start` は既定でオンにします）。このコードでサービスを設定したり、インスタンスオペレーターを指定したりはできません。[サインイン](./docs/how-to/sign-in.md) · [最初の 10 分](#your-first-10-minutes)。
 
@@ -257,24 +260,16 @@ Harness Prime が質問を分けました。`baker` が注文の値段を出し�
 1. Cuttlely を入手して起動します。
 
     ```bash
-    git clone https://github.com/cuttlely/cuttlely.git
-    cd cuttlely
+    git clone https://github.com/cuttlely/cuttlely-hermes.git
+    cd cuttlely-hermes
     docker compose up -d
     ```
 
     Compose は公開されている Cuttlely のイメージを取得します。取得できない場合は、代わりにチェックアウトからイメージをビルドします。初回は数分かかり、長いビルドステップでは 4 つのうち何番目かが表示されます。`docker compose ps` は Cuttlely の準備ができるまで `(health: starting)`、できると `(healthy)` と表示します。早めに [http://localhost:43117](http://localhost:43117) を開くと **Cuttlely is starting** のページが表示され、準備ができると自動で Cuttlely が開きます。
 
-    Node 20+ と Docker があれば、クローンは省けます。`npx cuttlely start` がイメージを取得して実行します。
-
-    ```bash
-    npx cuttlely start
-    ```
-
-    これで `ghcr.io/cuttlely/cuttlely` を取得し、準備ができると [http://localhost:43117](http://localhost:43117) を開きます。`stop`、`status`、`logs`、`upgrade` は [npm でインストールする](./docs/how-to/docker.md#install-with-npm) にあります。
-
     Docker がない場合は、Node 24 で [ソースからビルドする](./docs/how-to/from-source.md) こともできます（`.nvmrc` は 24.15.0 に固定しています）。
 
-2. 起動すると、サーバーが一回限りのセットアップリンクとセットアップコードを出力します。このコードが作成するのは最初のアカウントだけで、ホスト側のローカルサインインがあらかじめオンになっている必要があります。Docker と `npx cuttlely start` は既定でオンにします。次のコマンドでコードを表示します。
+2. 起動すると、サーバーが一回限りのセットアップリンクとセットアップコードを出力します。このコードが作成するのは最初のアカウントだけで、ホスト側のローカルサインインがあらかじめオンになっている必要があります。Docker イメージは既定でオンにします。次のコマンドでコードを表示します。
 
     ```bash
     docker compose logs cuttlely | grep "Setup code"

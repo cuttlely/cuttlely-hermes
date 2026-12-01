@@ -4,6 +4,12 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-11-30
+
+### Fixed
+
+-   Update Hermes to `pg8000` 1.31.6 to restore PostgreSQL connections using verified TLS and SCRAM channel binding. [PostgreSQL TLS settings](docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca)
+
 ## [1.8.0] - 2026-11-29
 
 ### Added
@@ -1268,7 +1274,8 @@ Back up your data directory, including its encryption key, before any upgrade. [
 -   **Node 24.** Running from source needs Node 24 (`.nvmrc`).
 -   **Data directory.** Data lives in `~/.cuttlely`, or `/var/cuttlely/data` in Docker and on Render. Keep the encryption key with the database.
 
-[Unreleased]: https://github.com/cuttlely/cuttlely/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/cuttlely/cuttlely/compare/v1.7.17...v1.8.0
 [1.7.17]: https://github.com/cuttlely/cuttlely/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/cuttlely/cuttlely/compare/v1.7.15...v1.7.16

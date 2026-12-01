@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?/g
-const IMAGE_PIN = new RegExp(`\\bghcr\\.io/cuttlely/cuttlely:${VERSION.source}`, 'g')
+const IMAGE_PIN = new RegExp(`\\bghcr\\.io/cuttlely/cuttlely(?:-hermes)?:${VERSION.source}`, 'g')
 const WIDGET_PIN = new RegExp(`@cuttlely/chat@${VERSION.source}`, 'g')
 
 // Each row is required. `first` selects only the leading release notice, leaving
@@ -39,15 +39,20 @@ export const RELEASE_SPOTS = [
         ['i18n/README-TW.md', /^最新穩定版/]
     ].map(([file, pattern]) => ({ file, label: 'current version and install pins', pattern, currentHeading: true })),
     { file: 'docs/how-to/README.md', label: 'New in heading', pattern: /^#{1,6}\s+New in\b/, first: true, currentHeading: true },
-    { file: 'docs/how-to/docker.md', label: 'release image pin', pattern: /\bghcr\.io\/cuttlely\/cuttlely:\d/, values: IMAGE_PIN },
+    {
+        file: 'docs/how-to/docker.md',
+        label: 'release image pin',
+        pattern: /\bghcr\.io\/cuttlely\/cuttlely(?:-hermes)?:\d/,
+        values: IMAGE_PIN
+    },
     { file: 'docs/how-to/share-and-embed.md', label: 'widget pin', pattern: /@cuttlely\/chat@\d/, values: WIDGET_PIN },
     {
         file: '.env.example',
         label: 'release image pin',
-        pattern: /^\s*#?\s*CUTTLELY_IMAGE=ghcr\.io\/cuttlely\/cuttlely:\d/,
+        pattern: /^\s*#?\s*CUTTLELY_IMAGE=ghcr\.io\/cuttlely\/cuttlely(?:-hermes)?:\d/,
         values: IMAGE_PIN
     },
-    { file: 'docker-compose.yml', label: 'release image pin', pattern: /\bghcr\.io\/cuttlely\/cuttlely:\d/, values: IMAGE_PIN }
+    { file: 'docker-compose.yml', label: 'release image pin', pattern: /\bghcr\.io\/cuttlely\/cuttlely(?:-hermes)?:\d/, values: IMAGE_PIN }
 ]
 
 // Omit past-release sections through their next sibling/parent heading. This

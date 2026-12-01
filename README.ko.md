@@ -9,23 +9,26 @@
 
 # Cuttlely
 
-[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/releases/latest)
+[![Release](https://img.shields.io/github/v/release/cuttlely/cuttlely-hermes)](https://github.com/cuttlely/cuttlely-hermes/releases/latest)
 [![License](https://img.shields.io/github/license/cuttlely/cuttlely)](https://github.com/cuttlely/cuttlely/blob/main/LICENSE.md)
-[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely/pkgs/container/cuttlely)
-[![npm](https://img.shields.io/npm/v/cuttlely)](https://www.npmjs.com/package/cuttlely)
-[![CI](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely/actions/workflows/main.yml)
+[![Docker image](https://img.shields.io/badge/ghcr.io-cuttlely%2Fcuttlely--hermes-2496ED?logo=docker&logoColor=white)](https://github.com/cuttlely/cuttlely-hermes/pkgs/container/cuttlely-hermes)
+[![CI](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/cuttlely/cuttlely-hermes/actions/workflows/main.yml)
 
 컨텍스트 인식 에이전트 오케스트레이션. 오픈소스, Apache-2.0.
 
 Cuttlely에서는 AI 에이전트 팀을 시각적으로 만들고, 각 에이전트는 필요한 컨텍스트만 받으므로 게시하기 전에 모든 실행이 무엇을 쓰고 비용이 얼마인지 확인할 수 있습니다. 무엇이든 바뀌기 전에 실제 질문을 Live와 초안에서 나란히 다시 실행해 보세요.
 
 ```bash
-npx cuttlely start
+git clone https://github.com/cuttlely/cuttlely-hermes.git
+cd cuttlely-hermes
+docker compose up -d
 ```
 
-Node 20+ 및 Docker
+이 저장소는 Hermes 런타임을 사용하는 Cuttlely 1.8을 유지보수합니다. [Cuttlely 2.x](https://github.com/cuttlely/cuttlely)는 CHROMATA 네이티브 런타임을 사용합니다.
 
 [10분 만에 시작하기](https://cuttlely.com/quickstart/) · [GitHub에서 스타 주기](https://github.com/cuttlely/cuttlely) · [이미 플로우가 있나요? 가져오세요](https://cuttlely.com/flowise/)
+
+**1.8.1에서는 Hermes의 PostgreSQL TLS 연결을 수정했습니다.** [PostgreSQL TLS 설정](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
 
 **1.8.0에서는 인스턴스 운영자가 작업을 중지하고 PostgreSQL 스토리지 업그레이드 진행 상황을 확인할 수 있습니다.** [업그레이드 안내](./docs/upgrading.md#upgrading-to-180).
 
@@ -51,7 +54,7 @@ Node 20+ 및 Docker
 
 **1.7.6은 가져온 에이전트 팀 검증과 로컬 사용자 관리를 개선합니다.** **Import & verify**가 저장된 쿼리의 날짜·기간·숫자 테스트 값을 안전하게 선택하며, 아직 게시하지 않은 harness도 첫 Publish 전에 시험할 수 있습니다. **User Management**에 비밀번호 재설정 링크, Disable/Reactivate, **View team access**가 추가되었습니다. 대기 중인 초대는 실제 상태로 표시되고, 다시 초대하지 않고 팀 역할을 바꿀 수 있습니다. [가져오기와 검증](./docs/how-to/import-verify.md) · [사용자와 팀 관리](./docs/how-to/users-without-authkit.md). [모델 비용 추정치](./docs/reference/model-list.md)에는 Together AI Kimi K3의 현재 표준 요금을 반영했습니다.
 
-최신 안정 버전은 **1.8.0**입니다. 이미지 `1.8.0`를 지정하거나 `cuttlely@1.8.0`를 설치하세요. [1.8.0 릴리스 노트](https://github.com/cuttlely/cuttlely/releases/tag/v1.8.0) · [변경 기록](./CHANGELOG.md).
+최신 안정 버전은 **1.8.1**입니다. `ghcr.io/cuttlely/cuttlely-hermes:1.8.1`를 지정하세요. [릴리스 노트](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1) · [변경 기록](./CHANGELOG.md).
 
 **1.7.0은 보안 예외 릴리스입니다. 이전 버전에서 업그레이드하는 경우 작업이 필요합니다.** 데이터베이스, 암호화 키, 설정을 백업한 다음, 브라우저 관리에서 잠기지 않도록 배포 전에 [운영자 지정 및 복구](./docs/how-to/instance-operator.md)를 읽으세요. 호스트 로그 일회용 코드로 하는 신청, `CUTTLELY_INSTANCE_OPERATOR`, 액세스 키 적용이 기본적으로 꺼져 있다는 점을 포함한 전체 체크리스트는 [업그레이드 주의사항](./docs/upgrading.md)("1.7.0 security-exception upgrade" 절)과 [변경 기록](./CHANGELOG.md)에 있습니다. 설정 코드는 첫 계정만 만들며, 호스트에서 로컬 로그인이 이미 켜져 있어야 합니다(Docker와 `npx cuttlely start`는 기본적으로 이를 켭니다). 이 코드로 서비스를 구성하거나 인스턴스 운영자를 지정할 수는 없습니다. [로그인](./docs/how-to/sign-in.md) · [처음 10분](#your-first-10-minutes).
 
@@ -257,30 +260,22 @@ Harness Prime이 질문을 나눴습니다. `baker`는 주문 가격을 계산�
 1. Cuttlely를 받아 실행합니다.
 
     ```bash
-    git clone https://github.com/cuttlely/cuttlely.git
-    cd cuttlely
+    git clone https://github.com/cuttlely/cuttlely-hermes.git
+    cd cuttlely-hermes
     docker compose up -d
     ```
 
     Compose는 게시된 Cuttlely 이미지를 가져옵니다. 가져올 수 없으면 대신 체크아웃에서 이미지를 빌드하는데, 처음에는 몇 분이 걸리며 긴 빌드 단계마다 네 단계 중 몇 번째인지 표시됩니다. `docker compose ps`는 Cuttlely가 준비될 때까지 `(health: starting)`을, 준비되면 `(healthy)`를 보여 줍니다. [http://localhost:43117](http://localhost:43117)을 일찍 열면 **Cuttlely is starting** 페이지가 나오고, 준비되면 Cuttlely가 자동으로 열립니다.
 
-    Node 20+와 Docker가 있으면 클론을 건너뛸 수 있습니다. `npx cuttlely start`가 이미지를 가져와 실행합니다.
-
-    ```bash
-    npx cuttlely start
-    ```
-
-    이 명령은 `ghcr.io/cuttlely/cuttlely`를 가져오고, 준비되면 [http://localhost:43117](http://localhost:43117)을 엽니다. `stop`, `status`, `logs`, `upgrade`는 [npm으로 설치하기](./docs/how-to/docker.md#install-with-npm)에 있습니다.
-
     Docker가 없다면 Node 24로 [소스에서 빌드하기](./docs/how-to/from-source.md)를 사용할 수 있습니다(`.nvmrc`는 24.15.0으로 고정되어 있습니다).
 
-2. 실행되면 서버가 일회용 설정 링크와 설정 코드가 담긴 준비 완료 블록을 출력합니다. 이 코드는 첫 계정만 만들며, 호스트에서 로컬 로그인이 이미 켜져 있어야 합니다. Docker와 `npx cuttlely start`는 기본적으로 이를 켭니다. 다음 명령으로 코드를 확인합니다.
+2. 실행되면 서버가 일회용 설정 링크와 설정 코드가 담긴 준비 완료 블록을 출력합니다. 이 코드는 첫 계정만 만들며, 호스트에서 로컬 로그인이 이미 켜져 있어야 합니다. Docker 이미지는 기본적으로 이를 켭니다. 다음 명령으로 코드를 확인합니다.
 
     ```bash
     docker compose logs cuttlely | grep "Setup code"
     ```
 
-    `npx cuttlely start`로 시작했나요? 대신 `npx cuttlely logs`를 실행하세요. 설정 코드의 만료 시각을 포함한 서버 로그의 시각은 UTC입니다.
+    설정 코드의 만료 시각을 포함한 서버 로그의 시각은 UTC입니다.
 
     아직 아무것도 없나요? 아직 시작하는 중입니다. 몇 초 뒤에 명령을 다시 실행하세요. 호스트에서 로그인이 켜져 있지 않다면 [로그인](./docs/how-to/sign-in.md)을 참고하세요.
 
@@ -298,7 +293,7 @@ Harness Prime이 질문을 나눴습니다. `baker`는 주문 가격을 계산�
 
 <a id="guides"></a>
 
--   [Docker](./docs/how-to/docker.md). SQLite를 사용해 컨테이너 하나로 Cuttlely를 설치하고 실행합니다. `npx cuttlely`도 같은 이미지를 시작합니다.
+-   [Docker](./docs/how-to/docker.md). SQLite를 사용해 컨테이너 하나로 Cuttlely를 설치하고 실행합니다.
 -   [소스에서 빌드하고 개발 서버 실행하기](./docs/how-to/from-source.md). Cuttlely를 직접 빌드해 실행하고, 라이브 리로드로 코드를 바꿉니다.
 -   [하네스](./docs/how-to/harnesses.md). 에이전트 팀을 만들고, 사용해 보고, 챗플로우에서 호출합니다.
 -   [컨텍스트와 토큰](./docs/how-to/context-and-tokens.md). 팀이 각 프롬프트를 눈앞의 일로만 한정하는 방법과, 실행이 사용한 토큰을 보여 주는 위치.

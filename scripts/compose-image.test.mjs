@@ -11,7 +11,7 @@ import { defaultImage } from './release.mjs'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const yaml = require('js-yaml')
-const PUBLISHED = `${defaultImage('cuttlely/cuttlely')}:latest`
+const PUBLISHED = `${defaultImage('cuttlely/cuttlely-hermes')}:latest`
 
 function service(file) {
     const doc = yaml.load(fs.readFileSync(path.join(ROOT, file), 'utf8'))
@@ -82,7 +82,7 @@ test('the Dockerfile has a liveness health check and names its source repository
     const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8')
     // Liveness keeps the container healthy through a runtime-only outage (#536); /api/v1/ping stays readiness.
     assert.match(dockerfile, /^HEALTHCHECK .*\n\s+CMD curl -fsS "http:\/\/127\.0\.0\.1:\$\{PORT:-43117\}\/api\/v1\/ping\/live"/m)
-    assert.match(dockerfile, /org\.opencontainers\.image\.source="https:\/\/github\.com\/cuttlely\/cuttlely"/)
+    assert.match(dockerfile, /org\.opencontainers\.image\.source="https:\/\/github\.com\/cuttlely\/cuttlely-hermes"/)
 })
 
 test('the geolocation database stays unless the slim build argument is set', () => {
@@ -135,7 +135,7 @@ test('the image keeps Chromium unless INCLUDE_BROWSER=0', () => {
 
 test('.env.example documents CUTTLELY_IMAGE with the published name', () => {
     const env = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8')
-    assert.match(env, /^# CUTTLELY_IMAGE=ghcr\.io\/cuttlely\/cuttlely:\d+\.\d+\.\d+$/m)
+    assert.match(env, /^# CUTTLELY_IMAGE=ghcr\.io\/cuttlely\/cuttlely-hermes:\d+\.\d+\.\d+$/m)
 })
 
 // Docker's ignore matcher (moby patternmatcher). A copied .turbo cache makes the image

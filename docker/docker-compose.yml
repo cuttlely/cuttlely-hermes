@@ -1,5 +1,5 @@
 # Same install as the repository root docker-compose.yml, for Compose run from this directory.
-# It pulls ghcr.io/cuttlely/cuttlely:latest, or builds the root Dockerfile when the image cannot be pulled.
+# It pulls ghcr.io/cuttlely/cuttlely-hermes:latest, or builds the root Dockerfile when the image cannot be pulled.
 #
 # From the repo root, `docker compose up -d` is the command in the README.
 # INCLUDE_BROWSER=0 builds this image without Chromium. The default is 1.
@@ -10,7 +10,7 @@
 name: cuttlely
 services:
     cuttlely:
-        image: ${CUTTLELY_IMAGE:-ghcr.io/cuttlely/cuttlely:latest}
+        image: ${CUTTLELY_IMAGE:-ghcr.io/cuttlely/cuttlely-hermes:latest}
         build:
             context: ..
             dockerfile: Dockerfile

@@ -164,7 +164,7 @@ WORKDIR /usr/src/cuttlely
 
 LABEL org.opencontainers.image.title="cuttlely" \
       org.opencontainers.image.description="Build, run and improve AI applications on infrastructure you control." \
-      org.opencontainers.image.source="https://github.com/cuttlely/cuttlely" \
+      org.opencontainers.image.source="https://github.com/cuttlely/cuttlely-hermes" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # Do not keep the build heap. An 8 GB reservation will not start on the Render plan.

@@ -8,7 +8,7 @@
 #
 # Python 3.14 installs the locked set from hermes/uv.lock. Upstream locks 3.14 only and marks every
 # runtime dependency `python_version >= '3.14'`, so 3.11-3.13 resolve those same requirements unfrozen.
-# Both paths also install the Hermes mcp extra. The post-check imports aiohttp, cli, and mcp.
+# Both paths also install the Hermes mcp extra. The post-check imports Hermes and the PostgreSQL driver.
 #
 # The image and file libraries (charts, PDF, DOCX, XLSX, PPTX) come from scripts/hermes-assets/requirements.txt,
 # pinned with hashes and checked against hermes/uv.lock, on Python 3.14 only. CUTTLELY_HERMES_ASSETS=0 leaves them out.
@@ -88,7 +88,8 @@ PY
     uv pip install --python "$PYTHON" -r "$WORK/mcp.txt" --overrides "$WORK/overrides.txt"
 fi
 
-uv pip install --python "$PYTHON" "$AIOHTTP" "pg8000==1.31.5"
+# This driver pins scramp 1.5.0 and uses its updated channel-binding API.
+uv pip install --python "$PYTHON" "$AIOHTTP" "pg8000==1.31.6"
 
 # The asset pins are compiled for Python 3.14, the locked path (NumPy and NetworkX need 3.12 or newer), so other
 # versions skip them with a note instead of failing the setup.
@@ -101,8 +102,8 @@ else
     uv pip install --python "$PYTHON" --require-hashes -r "$ROOT/scripts/hermes-assets/requirements.txt"
 fi
 
-if ! IMPORT_ERROR="$("$PYTHON" -c 'import aiohttp, cli, mcp' 2>&1)"; then
-    echo "hermes/.venv was created, but it cannot import Hermes:" >&2
+if ! IMPORT_ERROR="$("$PYTHON" -c 'import aiohttp, cli, mcp, pg8000.native' 2>&1)"; then
+    echo "hermes/.venv was created, but a runtime dependency could not be imported:" >&2
     echo "    $(printf '%s\n' "$IMPORT_ERROR" | tail -n 1)" >&2
     exit 1
 fi

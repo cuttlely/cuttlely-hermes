@@ -119,6 +119,29 @@ jobs:
 
                   await checkImage(process.env.IMAGE_TAG)
                   NODE
+            - name: Save the tested Hermes image for the GitHub release
+              if: steps.plan.outputs.mode == 'release' && steps.plan.outputs.image == 'ghcr.io/cuttlely/cuttlely-hermes'
+              env:
+                  CHECK_IMAGE: cuttlely-release-check:${{ github.run_id }}
+                  RELEASE_IMAGE: ${{ steps.plan.outputs.image }}:${{ steps.plan.outputs.version }}
+                  ARCHIVE: cuttlely-hermes-${{ steps.plan.outputs.version }}-linux-amd64.tar.gz
+              run: |
+                  set -euo pipefail
+                  mkdir -p "$RUNNER_TEMP/release-image"
+                  cd "$RUNNER_TEMP/release-image"
+                  docker tag "$CHECK_IMAGE" "$RELEASE_IMAGE"
+                  docker save "$RELEASE_IMAGE" | gzip -1 > "$ARCHIVE"
+                  docker image rm "$RELEASE_IMAGE"
+                  sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+            - name: Upload the Hermes release archive
+              if: steps.plan.outputs.mode == 'release' && steps.plan.outputs.image == 'ghcr.io/cuttlely/cuttlely-hermes'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: hermes-release-image
+                  path: ${{ runner.temp }}/release-image/
+                  compression-level: 0
+                  retention-days: 1
+                  if-no-files-found: error
             - name: Remove release check image
               env:
                   IMAGE_TAG: cuttlely-release-check:${{ github.run_id }}

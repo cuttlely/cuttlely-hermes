@@ -294,6 +294,8 @@ The website source is `website/` (Astro 7.4.0 and Starlight, static, with its ow
 
 ## Release
 
+The Hermes maintenance repository publishes Docker images at `ghcr.io/cuttlely/cuttlely-hermes`. Use the versioned Docker image for Hermes upgrades. The shared npm publishing procedure below targets the main Cuttlely distribution.
+
 `pnpm release` (D30) runs from a clean `main` that matches `origin/main`. Steps and flags are in `docs/releases.md` under Cutting a release.
 
 ```bash
