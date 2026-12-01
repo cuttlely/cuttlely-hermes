@@ -13,7 +13,7 @@ on:
                 default: ''
                 type: string
             tag:
-                description: Image tag beginning with ci- or an X.Y.Z-rc.N tag
+                description: Image tag beginning with ci-, an X.Y.Z-rc.N tag, or X.Y.Z with ref refs/tags/vX.Y.Z
                 required: true
                 type: string
             platforms:
@@ -27,7 +27,7 @@ permissions:
     packages: write
 
 concurrency:
-    group: release-image-${{ github.ref }}
+    group: release-image-${{ inputs.ref || github.ref }}
     cancel-in-progress: false
 
 jobs:
@@ -50,7 +50,7 @@ jobs:
               id: plan
               env:
                   EVENT_NAME: ${{ github.event_name }}
-                  REF_VALUE: ${{ github.ref }}
+                  REF_VALUE: ${{ inputs.ref || github.ref }}
                   INPUT_TAG: ${{ inputs.tag }}
                   INPUT_PLATFORMS: ${{ inputs.platforms }}
                   REPOSITORY: ${{ github.repository }}
@@ -60,17 +60,21 @@ jobs:
                   import { execFileSync } from 'node:child_process'
                   import { ciImagePlan, defaultImage } from './scripts/release.mjs'
 
-                  const slug = process.env.REPOSITORY
+                  const { EVENT_NAME, REF_VALUE, INPUT_TAG, REPOSITORY } = process.env
+                  const rebuildRelease =
+                      EVENT_NAME === 'workflow_dispatch' &&
+                      /^\d+\.\d+\.\d+$/.test(INPUT_TAG) &&
+                      REF_VALUE === `refs/tags/v${INPUT_TAG}`
                   const plan = ciImagePlan({
-                      event: process.env.EVENT_NAME,
-                      ref: process.env.REF_VALUE,
-                      inputTag: process.env.INPUT_TAG,
+                      event: rebuildRelease ? 'push' : EVENT_NAME,
+                      ref: REF_VALUE,
+                      inputTag: INPUT_TAG,
                       inputPlatforms: process.env.INPUT_PLATFORMS,
                       packageVersion: JSON.parse(readFileSync('package.json', 'utf8')).version,
                       sha: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-                      slug,
+                      slug: REPOSITORY,
                       created: new Date().toISOString(),
-                      image: defaultImage(slug)
+                      image: defaultImage(REPOSITORY)
                   })
                   if (plan.errors.length) {
                       for (const error of plan.errors) console.error(error)
