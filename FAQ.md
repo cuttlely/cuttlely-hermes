@@ -5,10 +5,16 @@
 Try it in a few minutes:
 
 ```
-git clone https://github.com/cuttlely/cuttlely && cd cuttlely && docker compose up -d
+git clone https://github.com/cuttlely/cuttlely-hermes && cd cuttlely-hermes && docker compose up -d
 ```
 
-Or, with Node 20+ and Docker: `npx cuttlely start`. Open http://localhost:43117, add one model key, and pick **Try the demo** (all the data is made up). If it's useful, a star on [GitHub](https://github.com/cuttlely/cuttlely) helps other builders find it.
+This maintenance repository distributes the Hermes Docker image; the shared npm launcher follows the separate native line. Open http://localhost:43117, add one model key, and pick **Try the demo** (all the data is made up). If it's useful, a star on [GitHub](https://github.com/cuttlely/cuttlely) helps other builders find it.
+
+## What changes in Hermes 1.8.2?
+
+The PostgreSQL storage coordinator sends a lightweight query on its reserved connection every five minutes to help prevent proxy idle expiry. If that connection is lost, Cuttlely still blocks work and requires a host restart to reacquire its storage lock safely. [Connection health and recovery](./docs/how-to/postgres-side-stores.md#coordinator-connection-health).
+
+The **Tables and views** picker also recognizes equivalent quoted table names, so a saved name such as `public.user` is not falsely marked missing when discovery returns `public."user"`. Quoted case-sensitive names and database permissions remain distinct. [Upgrade notes](./docs/upgrading.md#upgrading-to-182).
 
 ## Can Cuttlely survive losing its application disk?
 

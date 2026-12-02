@@ -28,6 +28,8 @@ docker compose up -d
 
 [10분 만에 시작하기](https://cuttlely.com/quickstart/) · [GitHub에서 스타 주기](https://github.com/cuttlely/cuttlely) · [이미 플로우가 있나요? 가져오세요](https://cuttlely.com/flowise/)
 
+**다음 릴리스** · **1.8.2에서는 PostgreSQL 스토리지 코디네이터 연결을 유지하고 따옴표 표기가 다른 동일한 테이블 이름을 올바르게 인식합니다.** [업그레이드 안내](./docs/upgrading.md#upgrading-to-182).
+
 **1.8.1에서는 Hermes의 PostgreSQL TLS 연결을 수정했습니다.** [PostgreSQL TLS 설정](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
 
 **1.8.0에서는 인스턴스 운영자가 작업을 중지하고 PostgreSQL 스토리지 업그레이드 진행 상황을 확인할 수 있습니다.** [업그레이드 안내](./docs/upgrading.md#upgrading-to-180).

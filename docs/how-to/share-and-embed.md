@@ -100,7 +100,7 @@ The React tabs give a component that loads the same script. **Show Embed Chat Co
 npm install @cuttlely/chat
 ```
 
-For Hermes 1.8.1, use the bundled `/embed/chat.js` to match your server. `@cuttlely/chat@1.8.1` can also be built from the tagged source with `pnpm --filter @cuttlely/chat build`.
+For Hermes 1.8.1, use the bundled `/embed/chat.js` to match your server. This maintenance repository does not publish the shared npm package. `@cuttlely/chat@1.8.1` can also be built from the tagged source with `pnpm --filter @cuttlely/chat build`.
 
 ```js
 import { mount } from '@cuttlely/chat'

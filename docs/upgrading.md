@@ -6,6 +6,20 @@ Read the release's entry in the [changelog](../CHANGELOG.md) first. Anything you
 
 On the starting page after an in-place restart, liveness can already answer 200 while sign-in and `/api` still answer 503. Wait for startup to finish before signing in or calling the API.
 
+## Upgrading to 1.8.2
+
+Back up the application database, runtime data and original installation key before replacing the container. Keep the verified database, storage, TLS and operator configuration. This patch adds no schema migration or required setting and preserves default-Off access-key enforcement.
+
+The PostgreSQL storage coordinator now sends a lightweight query on its reserved connection every five minutes. This helps prevent an otherwise idle connection from expiring at a proxy. It does not prevent maximum connection lifetimes or genuine network failures, and it does not reconnect automatically. If `coordinator_connection_lost` occurs, ordinary API work remains blocked and both health probes return HTTP 503 until the host restarts Cuttlely and storage state is checked. [Coordinator connection health](./how-to/postgres-side-stores.md#coordinator-connection-health).
+
+The PostgreSQL **Tables and views** picker recognizes equivalent quoted spellings of a saved table name. For example, `public.user` and `public."user"` identify the same selection; a valid selection no longer needs to be removed and added again. Quoted mixed-case names remain distinct, and permissions and table restrictions are unchanged. Refresh the picker after upgrading. [Table selection](./how-to/analyst.md#pick-the-tables-and-views-the-analyst-sees).
+
+Use the Hermes maintenance image from this repository's release. The shared npm launcher and native Cuttlely image belong to the separate native distribution. For embeds, use the upgraded server's `/embed/chat.js` or build the widget from the matching source tag. [Hermes distribution](./releases.md#hermes-maintenance-release-channels).
+
+## Upgrading to 1.8.1
+
+The Hermes runtime uses `pg8000` 1.31.6 for verified PostgreSQL TLS and SCRAM channel binding. Keep the existing certificate authority and certificate verification settings. [PostgreSQL TLS configuration](./how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
+
 ## Upgrading to 1.8.0
 
 Verify an off-host backup of the application database, runtime data and original installation key before replacing a container or changing storage. To move supported data to PostgreSQL, keep the original disk available and open **Server Settings → Database → Upgrade storage**. **Stop all jobs** cancels active work, clears abandoned waits and pauses new jobs through cutover. The panel shows what is still stopping and the current upgrade or restore step.

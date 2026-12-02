@@ -2,6 +2,16 @@
 
 The Instance Operator can move ETL pipelines, incremental state, local vector collections, published and draft agent team conversations, the turn queue, schedules, run history and Dashflows into the configured application PostgreSQL database. Open **Server Settings → Database → Application database storage** to see the source tables and counts. Switching the primary application database offers the same upgrade. The operator starts the copy explicitly.
 
+## Coordinator connection health
+
+Every PostgreSQL-backed Cuttlely process keeps a reserved database session for the storage coordinator and its advisory lock. In 1.8.2, a lightweight SQL heartbeat runs on that session every five minutes to help prevent proxy idle expiry. Ordinary API queries and health checks use other pooled connections and do not keep this reserved session active.
+
+A heartbeat query has a ten-second timeout and is skipped while that session is busy, so probes do not overlap or build a queue. Connection-loss diagnostics report `driverCode`, `connectionAgeMs`, `lastSuccessfulQueryAgeMs` and, when available, `backendPid`; they omit raw error text and connection details.
+
+The heartbeat does not bypass a maximum connection lifetime or repair a broken network path. If the session is lost, Cuttlely blocks storage work and ordinary API traffic, reports `coordinator_connection_lost`, and returns HTTP 503 from readiness and liveness. Restore connectivity and let the host restart the process so it can reacquire the lock and validate durable storage state. The heartbeat stops when the coordinator fails or closes; Cuttlely does not silently reconnect and reuse lost lock ownership.
+
+For diagnosis, correlate the coordinator's safe driver code and timing information with database and network logs. Keep provider credentials, connection strings and query payloads private. A periodic disconnect can suggest an idle or connection-lifetime policy, but its timing alone does not prove which component closed the connection.
+
 ## Choose a storage mode
 
 | Mode                                   | Durable data                                                                                                                                                              | After loss of the application disk                                                                                                                               |
