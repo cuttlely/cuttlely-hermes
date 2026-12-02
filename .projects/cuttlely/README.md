@@ -18,11 +18,11 @@ Cuttlely is open-source, context-aware agent orchestration (Apache-2.0). It give
 
 ## How to resume
 
-1.7.17 is published at `6a06b6f9` (#599) on GitHub, as a container image and in both npm packages. `CHANGELOG.md` dates it `## [1.7.17] - 2026-11-27`. It includes PostgreSQL disk-loss recovery from #598 and the recovery-test worker provisioning fix from #601. The direct chief path is fixed in 1.7.13 through [agent mode](../../docs/how-to/harness-agent-mode.md). Orchestrate and A2A outage responses (#540) are closed. Historical 1.7.16 and earlier publication receipts remain in STATUS.
+This repository maintains the Hermes runtime line. [1.8.1](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1) is published; 1.8.2 prepares coordinator heartbeats and PostgreSQL identifier-selection fixes. Start with STATUS for the current verification and publication boundaries. The native 2.x runtime is maintained separately in `cuttlely/cuttlely`. Historical 1.7.x receipts remain below and in STATUS.
 
 Historical 1.7.8 and 1.7.7 publication and hosted-upgrade receipts remain in STATUS. `docs/releases.md` and `scripts/release.mjs` describe the protected-main release procedure. User/team lifecycle landed in #501; its CI and deployed checks are also recorded in STATUS. Keep preparation, publication and deployment checks separate.
 
-1. Read [STATUS.md](./STATUS.md), then [OPEN.md](./OPEN.md), then the open issues: `gh issue list -R cuttlely/cuttlely`. Also check open pull requests (`gh pr list -R cuttlely/cuttlely`) so you do not redo work that is already in review.
+1. Read [STATUS.md](./STATUS.md), then [OPEN.md](./OPEN.md), then the open issues: `gh issue list -R cuttlely/cuttlely-hermes`. Also check open pull requests (`gh pr list -R cuttlely/cuttlely-hermes`) so you do not redo work that is already in review.
 2. Read [DECISIONS.md](./DECISIONS.md) before changing architecture. Those decisions are settled. To change one, add a new entry with the reason; do not quietly redo it.
 3. Pick the next task from [PLAN.md](./PLAN.md) or an open issue that is not blocked on a maintainer decision.
 4. Work on a branch, one change per pull request, as [RUNBOOK.md](./RUNBOOK.md) describes. Before a pull request, run `pnpm verify` on Node 24 on the exact head (`pnpm verify --fast` for a docs-only change).
