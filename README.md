@@ -28,7 +28,7 @@ This repository maintains Cuttlely 1.8 with the Hermes runtime. [Cuttlely 2.x](h
 
 [Get started in 10 minutes](https://cuttlely.com/quickstart/) · [Star on GitHub](https://github.com/cuttlely/cuttlely) · [Already have flows? Bring them over](https://cuttlely.com/flowise/)
 
-**Upcoming** · **1.8.2 keeps the PostgreSQL storage coordinator active and recognizes equivalent quoted table names.** [Upgrade guide](./docs/upgrading.md#upgrading-to-182).
+**1.8.2 keeps the PostgreSQL storage coordinator active and recognizes equivalent quoted table names.** [Upgrade guide](./docs/upgrading.md#upgrading-to-182).
 
 **1.8.1 fixes PostgreSQL TLS connections in the Hermes runtime.** [PostgreSQL TLS settings](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
 
@@ -56,7 +56,7 @@ This repository maintains Cuttlely 1.8 with the Hermes runtime. [Cuttlely 2.x](h
 
 **1.7.6 improves imported agent teams and local user administration.** **Import & verify** chooses safe date, calendar and numeric samples for saved queries, and you can test an unpublished harness before its first Publish. **User Management** adds password reset links, Disable/Reactivate controls and **View team access**. Pending invitations show their real status and their team role can be changed without inviting the person again. [Import and verify](./docs/how-to/import-verify.md) · [Manage users and teams](./docs/how-to/users-without-authkit.md). [Model cost estimates](./docs/reference/model-list.md) include the current Together AI Kimi K3 standard rates.
 
-Latest stable on the Hermes maintenance line is **1.8.1**. Use `ghcr.io/cuttlely/cuttlely-hermes:1.8.1`. [Release notes](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1) · [Changelog](./CHANGELOG.md).
+Latest stable on the Hermes maintenance line is **1.8.2**. Use `ghcr.io/cuttlely/cuttlely-hermes:1.8.2`. [Release notes](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.2) · [Changelog](./CHANGELOG.md).
 
 **1.7.0 is a security-exception release. If you're upgrading from an earlier version, it needs action.** Back up the database, encryption key and settings, then read [operator onboarding and recovery](./docs/how-to/instance-operator.md) before you deploy, so you don't lock yourself out of browser administration. The full checklist, including the host-log claim, `CUTTLELY_INSTANCE_OPERATOR`, and access-key enforcement staying off by default, is in [Upgrade warnings](./docs/upgrading.md) (section "1.7.0 security-exception upgrade") and the [changelog](./CHANGELOG.md). The setup code creates only the first account, and only when local sign-in is already on at the host (Docker and `npx cuttlely start` turn this on by default). It cannot configure the service, and it does not designate the instance operator. [Sign in](./docs/how-to/sign-in.md) · [Your first 10 minutes](#your-first-10-minutes).
 

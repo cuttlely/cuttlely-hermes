@@ -54,7 +54,7 @@ An empty rollout value leaves the saved mode effective and unlocked; an empty ig
 
 ## Install with npm
 
-Use the Docker image `ghcr.io/cuttlely/cuttlely-hermes:1.8.1` for this maintenance release. The shared npm launcher targets `ghcr.io/cuttlely/cuttlely`.
+Use the Docker image `ghcr.io/cuttlely/cuttlely-hermes:1.8.2` for this maintenance release. The shared npm launcher targets `ghcr.io/cuttlely/cuttlely`.
 
 For a legacy launcher installation, use Node.js 20 or newer and Docker:
 
@@ -119,7 +119,7 @@ Verify custom gateway probe paths and timing after upgrading; these do not chang
 
 Each release is published as `ghcr.io/cuttlely/cuttlely-hermes:X.Y.Z`, and the newest release is also `:latest`. The [changelog](../../CHANGELOG.md) lists what changed in each one.
 
--   **Pin a release.** Set `CUTTLELY_IMAGE=ghcr.io/cuttlely/cuttlely-hermes:X.Y.Z` in `.env`, for example `ghcr.io/cuttlely/cuttlely-hermes:1.8.1`, then run `docker compose up -d`.
+-   **Pin a release.** Set `CUTTLELY_IMAGE=ghcr.io/cuttlely/cuttlely-hermes:X.Y.Z` in `.env`, for example `ghcr.io/cuttlely/cuttlely-hermes:1.8.2`, then run `docker compose up -d`.
 -   **Move to the newest release.** Run `docker compose pull`, then `docker compose up -d`. Back up the volume first and read the release's upgrade notes in the changelog. [Upgrading Cuttlely](../upgrading.md) has the backup, upgrade and roll back steps.
 -   **Build your own checkout.** Run `docker compose up -d --build`. The build is tagged with the `CUTTLELY_IMAGE` name, so set `CUTTLELY_IMAGE=cuttlely:local` in `.env` to keep it apart from the published image. [Smaller images](#smaller-images) covers leaving Chromium, optional node packs, or the geolocation database out of that build.
 

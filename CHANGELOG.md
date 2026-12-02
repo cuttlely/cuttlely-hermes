@@ -4,6 +4,8 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-02
+
 ### Fixed
 
 -   Keep the PostgreSQL storage coordinator's reserved connection active with a five-minute SQL heartbeat. Connection-loss diagnostics include safe driver and timing information; storage remains blocked and health probes fail if coordinator ownership is lost. [Storage recovery](docs/how-to/postgres-side-stores.md#coordinator-connection-health)
@@ -1279,7 +1281,8 @@ Back up your data directory, including its encryption key, before any upgrade. [
 -   **Node 24.** Running from source needs Node 24 (`.nvmrc`).
 -   **Data directory.** Data lives in `~/.cuttlely`, or `/var/cuttlely/data` in Docker and on Render. Keep the encryption key with the database.
 
-[Unreleased]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/cuttlely/cuttlely-hermes/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/cuttlely/cuttlely/compare/v1.7.17...v1.8.0
 [1.7.17]: https://github.com/cuttlely/cuttlely/compare/v1.7.16...v1.7.17
