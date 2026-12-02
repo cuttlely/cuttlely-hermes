@@ -93,8 +93,8 @@ for (const exit of ['abort', 'deadline', 'stop']) {
     })
 }
 
-function child(t, mode, chat) {
-    const process = fork(new URL('./fixtures/lock-holder.mjs', import.meta.url), [mode, chat], {
+function child(t, mode, chat, clock) {
+    const process = fork(new URL('./fixtures/lock-holder.mjs', import.meta.url), [mode, chat, String(clock)], {
         stdio: ['ignore', 'ignore', 'pipe', 'ipc']
     })
     const messages = []
@@ -130,63 +130,69 @@ for (const restart of [false, true]) {
         `SIGKILL releases a renewed lease within one lease for ${restart ? 'a fresh process' : 'the existing process'}`,
         { timeout: 10000 },
         async (t) => {
-            process.env.CUTTLELY_HARNESS_LOCK_MS = '1500'
+            const ttl = 1500
+            process.env.CUTTLELY_HARNESS_LOCK_MS = String(ttl)
             t.after(() => delete process.env.CUTTLELY_HARNESS_LOCK_MS)
             const chat = `kill-${restart}`
-            const holder = child(t, 'hold', chat)
+            let clock = 1800000000000
+            t.mock.method(Date, 'now', () => clock)
+            const holder = child(t, 'hold', chat, clock)
             const initial = await holder.next()
             assert.equal(initial.type, 'held')
+            assert.equal(initial.expires_at, clock + ttl)
+            // Let the real renewal timer write this known instant. Later heartbeats cannot move the clock.
+            clock += ttl / 3
+            holder.process.send(clock)
             const renewed = await holder.next()
             assert.equal(renewed.type, 'renewed')
-            assert.ok(renewed.expires_at > initial.expires_at)
-            // Kill between renewals, leaving room for polling inside the next lease.
-            await new Promise((resolve) => setTimeout(resolve, 100))
-            const killedAt = Date.now()
+            assert.equal(renewed.owner, initial.owner)
+            assert.equal(renewed.session_key, initial.session_key)
+            assert.equal(renewed.expires_at, clock + ttl)
             holder.process.kill('SIGKILL')
             assert.deepEqual(await holder.exited, [null, 'SIGKILL'])
-            assert.throws(() => acquireTurn('crash-lease', chat), { code: 'busy', message: BUSY_MESSAGE })
+            const obsolete = { key: renewed.session_key, owner: renewed.owner }
+            const row = () => database().prepare('SELECT owner, expires_at FROM turns WHERE session_key = ?').get(obsolete.key)
+            assert.equal(row().owner, obsolete.owner)
+            assert.equal(row().expires_at, renewed.expires_at)
             let fresh
             if (restart) {
-                fresh = child(t, 'acquire', chat)
+                fresh = child(t, 'acquire', chat, clock)
                 const opened = await fresh.next()
                 assert.equal(opened.type, 'opened')
                 assert.deepEqual(
-                    opened.rows.find((row) => row.session_key === renewed.session_key),
+                    opened.rows.find((item) => item.session_key === obsolete.key),
                     {
-                        session_key: renewed.session_key,
-                        owner: renewed.owner,
+                        session_key: obsolete.key,
+                        owner: obsolete.owner,
                         expires_at: renewed.expires_at
                     }
                 )
             }
-            const attempt = async () => {
+            async function attempt(at) {
+                clock = at
                 if (fresh) {
-                    fresh.process.send('acquire')
+                    fresh.process.send(at)
                     return fresh.next()
                 }
                 try {
-                    const held = acquireTurn('crash-lease', chat)
-                    releaseTurn(held)
-                    return { acquired: true, at: Date.now() }
+                    return { held: acquireTurn('crash-lease', chat) }
                 } catch (error) {
-                    return { code: error.code, message: error.message, at: Date.now() }
+                    return { code: error.code, message: error.message }
                 }
             }
-            const before = await attempt()
-            assert.equal(before.code, 'busy')
-            assert.equal(before.message, BUSY_MESSAGE)
-            assert.ok(before.at < renewed.expires_at)
-            let result
-            do {
-                result = await attempt()
-                if (result.acquired) break
-                assert.equal(result.code, 'busy')
-                assert.ok(Date.now() - killedAt < 1500, 'lease stayed busy after one lease')
-                await new Promise((resolve) => setTimeout(resolve, 15))
-            } while (true)
-            assert.ok(result.at >= renewed.expires_at, 'acquired before the live lease expired')
-            assert.ok(result.at - killedAt <= 1500)
-            assert.equal(database().prepare('SELECT 1 FROM turns WHERE session_key = ?').get(renewed.session_key), undefined)
+            // Probe the stored deadline itself, independently of when the OS next schedules the contender.
+            assert.deepEqual(await attempt(renewed.expires_at - 1), { code: 'busy', message: BUSY_MESSAGE })
+            const { held } = await attempt(renewed.expires_at)
+            assert.equal(held.key, obsolete.key)
+            assert.notEqual(held.owner, obsolete.owner)
+            assert.equal(row().owner, held.owner)
+            clock++
+            renewTurn(obsolete)
+            releaseTurn(obsolete)
+            assert.equal(row().owner, held.owner)
+            assert.equal(row().expires_at, renewed.expires_at + ttl)
+            releaseTurn(held)
+            assert.equal(row(), undefined)
         }
     )
 }
