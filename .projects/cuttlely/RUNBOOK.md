@@ -1,3 +1,11 @@
+## Hermes coordinator and table-selection checks
+
+For the 1.8.2 maintenance fixes, run the coordinator cases in `packages/etl/check/upgrade-control.test.mjs`, the server's `src/utils/appStoreSource.test.ts` and ping tests, the UI checkbox utility/component tests, and the PostgreSQL relation-selection checks. Use disposable test storage and databases. The five-minute coordinator heartbeat uses its reserved session, skips busy work and has a ten-second deadline; it does not reconnect or recover lost advisory-lock ownership. Correlate the safe driver/timing/PID diagnostics with hosting and database logs.
+
+Keep equivalent quoted table names selected during refresh and save, and test distinct mixed-case names, dots and escaped quotes within identifiers, duplicate selections, missing tables and restricted describe/query access. An empty table selection permits all tables that the login can read, so a failed match must never silently clear the selection.
+
+For this Hermes maintenance line, publish the versioned `ghcr.io/cuttlely/cuttlely-hermes` image, tagged source and the matching tested Linux amd64 archive/checksum. Do not run the inherited shared npm publication step or change native distribution tags. Follow [Hermes maintenance release channels](../../docs/releases.md#hermes-maintenance-release-channels). Full verification, image startup, artifact availability and live upgrade checks are separate evidence.
+
 ## Agent team limits in Server settings
 
 Use [Time limits and caps](../../docs/how-to/server-settings.md#time-limits-and-caps) for field defaults and bounds. A saved limit overrides the original host value; clearing returns to that host or the default. Live limits update the server environment on a settings-file write or removal. Restart limits stay pending until the next start; saving never stops active work. The start helper records numeric host limits in `CUTTLELY_SETTINGS_HOST_LIMITS` before saved settings replace environment values. Fixed fields are display-only and read no environment variable.

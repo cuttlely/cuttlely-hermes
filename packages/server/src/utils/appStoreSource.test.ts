@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events'
 import { changeSideStores, closeSideStores, makeAppStoreSource, registerAppStoreSource, sideStoreAdmission } from './appStoreSource'
 
 function fakeDataSource(fail = false) {
@@ -129,4 +130,53 @@ it('distinguishes coordinator loss from storage maintenance in API responses', a
     } finally {
         await closeSideStores()
     }
+})
+
+it('keeps reserved-session heartbeats on their client and destroys failed sessions only once', async () => {
+    const client = Object.assign(new EventEmitter(), {
+        processID: 1234,
+        query: jest.fn(async () => ({ rows: [{ ok: 1 }], fields: [], rowCount: 1 }))
+    })
+    const release = jest.fn()
+    const source = makeAppStoreSource({
+        options: { type: 'postgres' },
+        driver: {
+            obtainMasterConnection: async () => [client, release]
+        }
+    } as any)
+    const member = await source.session()
+    const onLost = jest.fn()
+    member.onLost(onLost)
+    expect(member.backendPid).toBe(1234)
+    await member.execute('SELECT 1', [], { timeoutMs: 10000 })
+    expect(client.query).toHaveBeenCalledWith({ text: 'SELECT 1', values: [], query_timeout: 10000 })
+    const error = Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' })
+    client.emit('error', error)
+    client.emit('end')
+    expect(onLost).toHaveBeenCalledTimes(1)
+    expect(onLost).toHaveBeenCalledWith(error)
+    await expect(member.execute('SELECT 1')).rejects.toBe(error)
+    member.release()
+    member.release()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledWith(error)
+    expect(client.listenerCount('error')).toBe(0)
+    expect(client.listenerCount('end')).toBe(0)
+})
+
+it('reports a session lost before the coordinator registers its listener', async () => {
+    const client = Object.assign(new EventEmitter(), { query: jest.fn(), processID: 321 })
+    const release = jest.fn()
+    const source = makeAppStoreSource({
+        options: { type: 'postgres' },
+        driver: {
+            obtainMasterConnection: async () => [client, release]
+        }
+    } as any)
+    const member = await source.session()
+    client.emit('end')
+    const onLost = jest.fn()
+    member.onLost(onLost)
+    expect(onLost).toHaveBeenCalledWith(expect.objectContaining({ code: 'CONNECTION_ENDED' }))
+    member.release()
 })

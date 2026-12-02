@@ -2,6 +2,10 @@
 
 This page covers how Cuttlely is versioned, what counts as a breaking change, and which versions get fixes. The [changelog](../CHANGELOG.md) lists what changed in each release.
 
+Version **1.8.2** adds a five-minute heartbeat for the reserved PostgreSQL storage coordinator connection and corrects false missing-table warnings for equivalent quoted names. Recovery after a lost coordinator remains fail-closed and restart-required. [Upgrade guide](./upgrading.md#upgrading-to-182).
+
+Version **1.8.1** updates the Hermes PostgreSQL driver for verified TLS and SCRAM channel binding. [TLS configuration](./how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
+
 Version **1.8.0** adds controls to stop jobs before a PostgreSQL storage cutover and shows live upgrade and restore progress. API and health probes report loss of the PostgreSQL storage coordinator. See the [upgrade guide](./upgrading.md#upgrading-to-180) and [changelog](../CHANGELOG.md) for the dependency security updates.
 
 Version **1.7.17** simplifies the PostgreSQL storage upgrade and enables recovery of saved chats, runtime settings and memory notes on replacement web and worker containers. [Upgrade guide](./upgrading.md#upgrading-to-1717).
@@ -79,6 +83,14 @@ Fixes, including security fixes, ship as a patch release of the latest minor. An
 Each pull request that changes what users see adds a line to `CHANGELOG.md`: under the planned `## [X.Y.Z] - Unreleased` section when there is one, otherwise under `## [Unreleased]`. `pnpm release` refuses a changelog with lines in both. Use the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) groups: **Added**, **Changed**, **Deprecated**, **Removed**, **Fixed** and **Security**. Anything that needs action from people upgrading also goes under **Upgrade notes / breaking changes**, with the exact thing to change.
 
 When a release is cut, `## [Unreleased]` becomes `## [X.Y.Z] - YYYY-MM-DD`. A planned version can be written as `## [X.Y.Z] - Unreleased` ahead of time.
+
+## Hermes maintenance release channels
+
+This repository publishes the Hermes maintenance line through [GitHub releases](https://github.com/cuttlely/cuttlely-hermes/releases), tagged source and `ghcr.io/cuttlely/cuttlely-hermes`. The release-image workflow builds and starts the Linux amd64 image before publication and exports the tested image archive with its SHA-256 checksum for the GitHub release. Confirm that the versioned image, archive and checksum correspond to the exact release tag. A published image does not establish that an existing installation has been upgraded or that a provider-specific disconnect has been resolved.
+
+Do not publish the shared `cuttlely` or `@cuttlely/chat` npm packages from this maintenance repository. Their inherited release-tool path targets the native `ghcr.io/cuttlely/cuttlely` image and shared npm names. Use Docker or Compose for the Hermes server and its bundled `/embed/chat.js` for matching embeds; the widget can also be built from the maintenance source tag. Native package versions and npm distribution tags are managed separately.
+
+The generic release-tool and npm sections below describe inherited tooling. For a Hermes release, use the repository-derived Hermes image target, verify Actions are enabled for the intended workflow, keep the tag immutable, and publish the tested archive and checksum with the GitHub release. Do not run the inherited `--npm` publication step.
 
 ## Cutting a release
 

@@ -293,6 +293,8 @@ export const STEPS = [
             'src/views/marketplaces/templateUsePermission.test.js',
             'src/utils/migrationScan.test.js',
             'src/utils/normalizeCanvasFlow.test.js',
+            'src/utils/checkboxList.test.js',
+            'src/ui-component/checkbox/CheckboxList.test.js',
             'src/ui-component/flow/migrationWizard.test.js',
             'src/utils/publishCheck.test.js',
             'src/utils/promote.test.js',

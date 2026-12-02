@@ -4,6 +4,11 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+-   Keep the PostgreSQL storage coordinator's reserved connection active with a five-minute SQL heartbeat. Connection-loss diagnostics include safe driver and timing information; storage remains blocked and health probes fail if coordinator ownership is lost. [Storage recovery](docs/how-to/postgres-side-stores.md#coordinator-connection-health)
+-   Preserve selected PostgreSQL tables when saved and discovered names differ only in equivalent identifier quoting, such as `public.user` and `public."user"`. Refreshing the picker no longer labels those tables as missing. Runtime selection and describe lookups also preserve identifier boundaries. Case-sensitive names and selected-table restrictions remain distinct. [Table selection](docs/how-to/analyst.md#pick-the-tables-and-views-the-analyst-sees)
+
 ## [1.8.1] - 2026-11-30
 
 ### Fixed

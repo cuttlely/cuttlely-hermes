@@ -689,6 +689,8 @@ Encode the password, restart, and select **QUERY** again.
 
 **Cuttlely refused this query: it reads ..., which this node's table selection does not include.** The statement reads a relation that is not ticked on the node. Tick it, or point the analyst at a ticked view that covers it. [Pick the tables and views the analyst sees](#pick-the-tables-and-views-the-analyst-sees).
 
+**A selected table is incorrectly marked missing because its name needs quotes.** Version 1.8.2 matches equivalent identifier spellings such as `public.user` and `public."user"` without dropping the selection. Refresh the picker after upgrading. PostgreSQL quoted mixed-case names remain distinct: `public."User"` is not `public.user`. If a table is still marked missing, check the selected database and the credential's `SELECT` access before removing it; clearing every selection allows all tables that login can read.
+
 **Tables and views says Could not list tables and views.** The node could not reach the database with that credential. The description under it is the database error, with the password removed. Fix the URL and select the refresh button.
 
 **Create or insert fails, and the action says read-only.** `CUTTLELY_POSTGRES_URL` or a Postgres URL credential is set. That path is `Run a read-only SQL query`. Unset both to use auto storage, or point them at a database you only want to read.

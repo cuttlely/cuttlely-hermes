@@ -2,6 +2,10 @@
 
 Step-by-step guides for building, installing, signing in and running Cuttlely. Each guide covers one task. The full docs index, with the reference pages, is the [Docs overview](../README.md).
 
+## Upcoming · New in 1.8.2
+
+The storage coordinator keeps its reserved PostgreSQL connection active with a five-minute heartbeat, and the **Tables and views** picker preserves equivalent quoted table names. [Upgrade notes](../upgrading.md#upgrading-to-182) · [Coordinator recovery](./postgres-side-stores.md#coordinator-connection-health).
+
 ## New in 1.8.1
 
 This Hermes maintenance release fixes PostgreSQL TLS connections. [TLS configuration](./postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).
