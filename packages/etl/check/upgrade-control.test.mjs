@@ -763,7 +763,7 @@ test('coordinator heartbeat clears its timer on closure and sanitizes diagnostic
     t.mock.timers.tick(500)
     assert.equal(calls, 0)
     assert.equal(released, 1)
-    assert.equal(monitor.diagnostics({ code: 'postgres://private:password@host' }).driverCode, null)
+    assert.equal(monitor.diagnostics({ code: 'invalid diagnostic code' }).driverCode, null)
     assert.deepEqual(Object.keys(monitor.diagnostics()), ['driverCode', 'connectionAgeMs', 'lastSuccessfulQueryAgeMs'])
 })
 
