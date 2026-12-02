@@ -363,6 +363,7 @@ describe('analyst relations: pure helpers', () => {
         ]
         assert.equal(findRelation(selected, 'EXTERNAL_SOURCE__GAINSIGHT.USER'), selected[0])
         assert.equal(findRelation(selected, '"external_source__gainsight"."user"'), selected[0])
+        assert.equal(findRelation(selected, ' \tEXTERNAL_SOURCE__GAINSIGHT . "user"\n'), selected[0])
         assert.equal(findRelation(selected, 'external_source__gainsight."User"'), selected[1])
         assert.equal(findRelation(selected, '"a.b"."say""hi"'), selected[2])
         assert.equal(findRelation(selected, 'a."b.sayhi"'), null)
@@ -381,6 +382,9 @@ describe('analyst relations: pure helpers', () => {
             ]).params,
             [['external_source__gainsight.user', 'external_source__gainsight."User"', '"a,b".c', 'a."b,c"', 'public.gone']]
         )
+        assert.deepEqual(selectedRelationsRead(['PUBLIC . "user"', 'public.user', 'public."User"']).params, [
+            ['PUBLIC . "user"', 'public."User"']
+        ])
     })
 
     it('collects relation, function and operator ids, and ignores ids written inside names', () => {
@@ -899,6 +903,20 @@ describe('analyst relations: bakery database', () => {
                 relations: selected
             })
             assert.equal(rows.rows[0].n, 0)
+            const spaced = [' \t"Quoted.Schema" . user\n']
+            assert.deepEqual(
+                (await analystUrlRelations(url, spaced)).map((relation) => relation.name),
+                ['"Quoted.Schema"."user"']
+            )
+            assert.equal(
+                (await queryAnalystUrl(url, 'SELECT count(*)::int AS n FROM "Quoted.Schema"."user" LIMIT 1', { relations: spaced })).rows[0]
+                    .n,
+                0
+            )
+            await refusal(
+                queryAnalystUrl(url, 'SELECT * FROM "Quoted.Schema"."User" LIMIT 1', { relations: spaced }),
+                /table selection does not include/
+            )
             for (const name of ['"User"', '"ä"', 'private_table']) {
                 await refusal(
                     queryAnalystUrl(url, `SELECT * FROM "Quoted.Schema".${name} LIMIT 1`, { relations: selected }),
