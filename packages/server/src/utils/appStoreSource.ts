@@ -18,9 +18,11 @@ export type AppStoreSource = {
     session: () => Promise<{
         execute: (
             sql: string,
-            params?: unknown[]
+            params?: unknown[],
+            options?: { timeoutMs?: number }
         ) => Promise<{ rows: any[]; fields: { name: string; dataTypeID: number }[]; affected: number }>
-        onLost: (listener: () => void) => void
+        onLost: (listener: (error?: Error) => void) => void
+        backendPid?: number
         release: (error?: Error) => void
     }>
     query: (sql: string, params?: unknown[]) => Promise<any[]>
@@ -44,23 +46,35 @@ export function makeAppStoreSource(dataSource: DataSource): AppStoreSource {
             const driver = dataSource.driver as PostgresDriver
             const [client, release] = await driver.obtainMasterConnection()
             let lost: Error | undefined
-            let notify: (() => void) | undefined
+            let notify: ((error?: Error) => void) | undefined
+            let released = false
             const onError = (error: Error) => {
+                if (lost || released) return
                 lost = error
-                notify?.()
+                notify?.(error)
             }
+            const onEnd = () => onError(Object.assign(new Error('The reserved PostgreSQL session ended.'), { code: 'CONNECTION_ENDED' }))
             client.on('error', onError)
+            client.on('end', onEnd)
             return {
+                ...(Number.isSafeInteger(client.processID) && client.processID > 0 ? { backendPid: client.processID } : {}),
                 onLost: (listener) => {
                     notify = listener
-                    if (lost) listener()
+                    if (lost) listener(lost)
                 },
-                async execute(sql, params = []) {
-                    const result = await client.query(sql, params)
+                async execute(sql, params = [], options) {
+                    if (lost) throw lost
+                    if (released) throw new Error('The reserved PostgreSQL session is closed.')
+                    const result = options?.timeoutMs
+                        ? await client.query({ text: sql, values: params, query_timeout: options.timeoutMs })
+                        : await client.query(sql, params)
                     return { rows: result.rows, fields: result.fields, affected: result.rowCount ?? 0 }
                 },
                 release: (error) => {
+                    if (released) return
+                    released = true
                     client.removeListener('error', onError)
+                    client.removeListener('end', onEnd)
                     release(error || lost)
                 }
             }

@@ -1,3 +1,4 @@
+import { coordinatorHeartbeat } from './coordinator-heartbeat.mjs'
 import { initializeRuntimeSessions, runtimeTables } from './runtime-sessions.mjs'
 import { inventoryRuntimeFiles, copyRuntimeFiles, restoreRuntimeFiles, runtimeSnapshotKey } from './migrate-runtime-files.mjs'
 import { inventoryPrompts, copyPrompts, restorePrompts } from './migrate-profile-prompts.mjs'
@@ -64,10 +65,12 @@ export async function startStorageUpgrade({
     blobTarget = 'postgres',
     versionHistory,
     onJobsStopped = () => {},
-    newPostgresApplication = false
+    newPostgresApplication = false,
+    heartbeat
 }) {
     const member = await source.session()
-    const q = async (sql, params = []) => (await member.execute(sql, params)).rows
+    let monitor
+    const q = async (sql, params = []) => (await monitor.execute(sql, params)).rows
     let state = { phase: 'sqlite', files: [] }
     const leases = new Set()
     async function tryLease(key) {
@@ -114,16 +117,24 @@ export async function startStorageUpgrade({
         if (blocked) gate.close(failure)
         else gate.open()
     }
-    function fail(code, message) {
+    function fail(code, message, diagnostics) {
         if (failure) return
         failure = { code, message }
         maintenance(true)
-        log.error?.(`${code}: ${message}`)
+        log.error?.(`${code}: ${message}${diagnostics ? ` ${JSON.stringify(diagnostics)}` : ''}`)
     }
-    member.onLost?.(() => {
-        memberLost = true
-        fail('coordinator_connection_lost', 'The storage coordinator lost its PostgreSQL connection. Restart Cuttlely to restore service.')
+    monitor = coordinatorHeartbeat(member, {
+        ...heartbeat,
+        onLost: (error) => {
+            memberLost = true
+            fail(
+                'coordinator_connection_lost',
+                'The storage coordinator lost its PostgreSQL connection. Restart Cuttlely to restore service.',
+                monitor.diagnostics(error)
+            )
+        }
     })
+    monitor.start()
     function closeStores() {
         closeDb()
         closeQueueDb()
@@ -154,7 +165,7 @@ export async function startStorageUpgrade({
             selectPredictionFiles(predictionFiles || files)
             selectFiles?.(files)
             setDashStore(await openPostgresDashStore(source))
-            if (!state.pilot) await registerSideSchema((sql, params = []) => member.execute(sql, params), 'cuttlely_dashflows')
+            if (!state.pilot) await registerSideSchema((sql, params = []) => monitor.execute(sql, params), 'cuttlely_dashflows')
         } else {
             selectEtlBackend(null)
             configureHarnessPostgres(null)
@@ -797,6 +808,12 @@ export async function startStorageUpgrade({
             paused: () => Boolean(activity) || progressing(state.phase),
             failure: () => failure,
             close: async () => {
+                if (monitor.stop()) {
+                    // Do not enqueue shutdown unlocks behind a stalled heartbeat.
+                    // Destroying the checked-out client releases its session locks.
+                    memberLost = true
+                    await monitor.release(new Error('The storage coordinator is closing.'))
+                }
                 let closeError
                 try {
                     await releaseJobPause(!memberLost)
@@ -805,12 +822,12 @@ export async function startStorageUpgrade({
                     closeError = error
                     throw error
                 } finally {
-                    await member.release(closeError)
+                    await monitor.release(closeError)
                 }
             }
         }
     } catch (error) {
-        await member.release(error)
+        await monitor.release(error)
         maintenance(true)
         throw error
     }

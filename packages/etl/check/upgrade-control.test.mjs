@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { createTestSource, skipReason } from './pg-source.mjs'
 import { startStorageUpgrade } from '../storage-upgrade.mjs'
+import { coordinatorHeartbeat } from '../coordinator-heartbeat.mjs'
 import { appendTurn, readMessages, closeSessions } from '../../harness/session.mjs'
 import { closeQueueDb } from '../../harness/lock.mjs'
 import { configureHarnessPostgres } from '../../harness/side-store-postgres.mjs'
@@ -625,4 +626,202 @@ test('operator stops live work before retiring orphaned jobs and locks, and can 
         await source.cleanup()
         fs.rmSync(root, { recursive: true, force: true })
     }
+})
+
+test('coordinator heartbeat keeps the reserved connection alive beyond an isolated idle timeout', { skip: skipReason }, async () => {
+    const source = await createTestSource()
+    const client = await source.client.connect()
+    const failures = []
+    let lost
+    let released = false
+    const member = {
+        backendPid: client.processID,
+        execute: async (sql, params, options) => {
+            const result = options?.timeoutMs
+                ? await client.query({ text: sql, values: params, query_timeout: options.timeoutMs })
+                : await client.query(sql, params)
+            return { rows: result.rows }
+        },
+        onLost: (listener) => {
+            lost = listener
+            client.on('error', listener)
+        },
+        release: (error) => {
+            if (released) return
+            released = true
+            client.removeListener('error', lost)
+            client.release(error)
+        }
+    }
+    const monitor = coordinatorHeartbeat(member, { intervalMs: 100, timeoutMs: 500, onLost: (error) => failures.push(error) })
+    try {
+        await client.query("SET idle_session_timeout = '700ms'")
+        monitor.start()
+        await new Promise((resolve) => setTimeout(resolve, 1600))
+        assert.deepEqual(failures, [])
+        assert.equal((await monitor.execute('SELECT 1 AS ok')).rows[0].ok, 1)
+        assert.equal(monitor.diagnostics().backendPid, client.processID)
+        // Removing the heartbeat reproduces expiry on this same reserved session.
+        monitor.stop()
+        const expired = new Promise((resolve) => {
+            const observe = (error) => {
+                if (error.code === '57P05') resolve(error)
+            }
+            client.on('error', observe)
+        })
+        const timeout = new Promise((_, reject) => {
+            const timer = setTimeout(() => reject(new Error('The isolated PostgreSQL idle timeout did not fire.')), 3000)
+            timer.unref()
+        })
+        assert.equal((await Promise.race([expired, timeout])).code, '57P05')
+        assert.equal(failures.length, 1)
+        assert.equal((await source.query('SELECT 1 AS ok'))[0].ok, 1)
+    } finally {
+        await monitor.release()
+        await source.cleanup()
+    }
+})
+
+test('coordinator heartbeat skips busy sessions, bounds a stalled probe, and stops after failure', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const calls = []
+    const failures = []
+    const releases = []
+    let complete
+    let callback
+    let clock = 0
+    const member = {
+        backendPid: 123,
+        execute: (sql, _params, options) => {
+            calls.push({ sql, options })
+            return new Promise((resolve) => {
+                complete = resolve
+            })
+        },
+        onLost: (listener) => {
+            callback = listener
+        },
+        release: (error) => {
+            releases.push(error)
+        }
+    }
+    const monitor = coordinatorHeartbeat(member, {
+        intervalMs: 50,
+        timeoutMs: 10,
+        now: () => clock,
+        onLost: (error) => failures.push(error)
+    })
+    monitor.start()
+    const migration = monitor.execute('migration work')
+    t.mock.timers.tick(50)
+    assert.equal(calls.length, 1, 'a busy session must not queue a heartbeat')
+    complete({ rows: [] })
+    await migration
+    clock = 100
+    t.mock.timers.tick(50)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].sql, 'SELECT 1')
+    assert.equal(calls[1].options.timeoutMs, 10)
+    t.mock.timers.tick(10)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].code, 'ETIMEDOUT')
+    assert.equal(releases.length, 1)
+    assert.deepEqual(monitor.diagnostics(), {
+        driverCode: 'ETIMEDOUT',
+        connectionAgeMs: 100,
+        lastSuccessfulQueryAgeMs: 100,
+        backendPid: 123
+    })
+    callback(Object.assign(new Error('secret URL must not appear'), { code: 'ECONNRESET' }))
+    t.mock.timers.tick(1000)
+    assert.equal(calls.length, 2)
+    assert.equal(failures.length, 1)
+    await monitor.release()
+    assert.equal(releases.length, 1)
+    await assert.rejects(monitor.execute('SELECT 1'), { code: 'ETIMEDOUT' })
+})
+
+test('coordinator heartbeat clears its timer on closure and sanitizes diagnostics', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let calls = 0
+    let released = 0
+    const monitor = coordinatorHeartbeat(
+        {
+            execute: async () => {
+                calls++
+                return { rows: [] }
+            },
+            release: () => {
+                released++
+            }
+        },
+        { intervalMs: 50, onLost: () => assert.fail('closed monitor must not fail'), now: () => 10 }
+    )
+    monitor.start()
+    await monitor.release()
+    t.mock.timers.tick(500)
+    assert.equal(calls, 0)
+    assert.equal(released, 1)
+    assert.equal(monitor.diagnostics({ code: 'postgres://private:password@host' }).driverCode, null)
+    assert.deepEqual(Object.keys(monitor.diagnostics()), ['driverCode', 'connectionAgeMs', 'lastSuccessfulQueryAgeMs'])
+})
+
+test('closing an in-flight coordinator heartbeat does not report a new failure or schedule another probe', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let rejectQuery
+    let calls = 0
+    let released = 0
+    const failures = []
+    const monitor = coordinatorHeartbeat(
+        {
+            execute: () => {
+                calls++
+                return new Promise((_, reject) => {
+                    rejectQuery = reject
+                })
+            },
+            release: () => {
+                released++
+            }
+        },
+        { intervalMs: 50, timeoutMs: 10, onLost: (error) => failures.push(error) }
+    )
+    monitor.start()
+    t.mock.timers.tick(50)
+    assert.equal(calls, 1)
+    await monitor.release()
+    rejectQuery(new Error('session closed during shutdown'))
+    await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(500)
+    assert.deepEqual(failures, [])
+    assert.equal(calls, 1)
+    assert.equal(released, 1)
+})
+
+test('stopping a stalled heartbeat retains its deadline and cannot start another probe', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const failures = []
+    const releases = []
+    let calls = 0
+    const monitor = coordinatorHeartbeat(
+        {
+            execute: () => {
+                calls++
+                return new Promise(() => {})
+            },
+            release: (error) => releases.push(error)
+        },
+        { intervalMs: 50, timeoutMs: 10, onLost: (error) => failures.push(error) }
+    )
+    monitor.start()
+    t.mock.timers.tick(50)
+    assert.equal(monitor.stop(), true)
+    monitor.start()
+    t.mock.timers.tick(10)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(failures[0].code, 'ETIMEDOUT')
+    assert.equal(releases.length, 1)
+    t.mock.timers.tick(500)
+    assert.equal(calls, 1)
 })
