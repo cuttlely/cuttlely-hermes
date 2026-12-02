@@ -1,4 +1,15 @@
-import { filterChoices, missingNames, savedValue, selectedNames, selectionSummary, splitOptions, toggleName } from './checkboxList'
+import {
+    filterChoices,
+    missingNames,
+    reconcileNames,
+    relationChoices,
+    relationNameKey,
+    savedValue,
+    selectedNames,
+    selectionSummary,
+    splitOptions,
+    toggleName
+} from './checkboxList'
 
 const choices = [
     { name: 'public.monthly_sales', label: 'public.monthly_sales', description: 'materialized view · 6 columns · Shop sales per month' },
@@ -42,5 +53,41 @@ describe('checkbox list', () => {
     it('says what an empty selection means', () => {
         expect(selectionSummary([], choices)).toMatch(/every table/)
         expect(selectionSummary(['public.stores'], choices)).toBe('1 of 3 ticked. Queries that read anything else are refused.')
+    })
+
+    it('matches PostgreSQL quoted spellings and folds only unquoted letters', () => {
+        expect(relationNameKey('external_source__gainsight.user')).toBe(relationNameKey('external_source__gainsight."user"'))
+        expect(relationNameKey('PUBLIC.User')).toBe(relationNameKey('"public"."user"'))
+        expect(relationNameKey(' \tPUBLIC . "user"\n')).toBe(relationNameKey('public.user'))
+        expect(relationNameKey('public.ÜSER')).toBe(relationNameKey('public."Üser"'))
+        expect(relationNameKey('public.Üser')).not.toBe(relationNameKey('public."üser"'))
+        expect(relationNameKey('public." user "')).not.toBe(relationNameKey('public.user'))
+        expect(relationNameKey('public."User"')).not.toBe(relationNameKey('public.user'))
+        expect(relationNameKey('"Public".user')).not.toBe(relationNameKey('public.user'))
+        expect(relationNameKey('"schema.with.dot"."a""b"')).toBe(JSON.stringify(['schema.with.dot', 'a"b']))
+        expect(relationNameKey('"a.b".c')).not.toBe(relationNameKey('a."b.c"'))
+        expect(relationNameKey('"a,b".c')).not.toBe(relationNameKey('a."b,c"'))
+    })
+
+    it('reconciles equivalent saved names without dropping unknown or missing restrictions', () => {
+        const discovered = [{ name: 'external_source__gainsight."user"' }]
+        const saved = ['external_source__gainsight.user', 'external_source__gainsight."user"', 'public.gone', 'unrecognized name']
+        expect(reconcileNames(saved, discovered)).toEqual(['external_source__gainsight."user"', 'public.gone', 'unrecognized name'])
+        expect(missingNames(saved, discovered)).toEqual(['public.gone', 'unrecognized name'])
+        expect(savedValue(reconcileNames(saved, discovered))).toBe(
+            JSON.stringify(['external_source__gainsight."user"', 'public.gone', 'unrecognized name'])
+        )
+        expect(reconcileNames(['public."User"'], [{ name: 'public.user' }])).toEqual(['public."User"'])
+        expect(missingNames(['public."User"'], [{ name: 'public.user' }])).toEqual(['public."User"'])
+    })
+
+    it('toggles the selected relation once across equivalent spellings and counts it once', () => {
+        const discovered = [{ name: 'public."user"' }, { name: 'public.user' }, { name: 'public.stores' }]
+        expect(relationChoices(discovered).map((option) => option.name)).toEqual(['public."user"', 'public.stores'])
+        expect(toggleName(['public.user', 'public.gone'], discovered, 'public."user"')).toEqual(['public.gone'])
+        expect(toggleName(['public.gone'], discovered, 'public.user')).toEqual(['public."user"', 'public.gone'])
+        expect(selectionSummary(['public.user', 'public."user"'], discovered)).toBe(
+            '1 of 2 ticked. Queries that read anything else are refused.'
+        )
     })
 })
