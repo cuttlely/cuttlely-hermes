@@ -163,6 +163,13 @@ describe('Box workspace and folder boundaries', () => {
         })
     })
 
+    test('searchBox keeps truncated when more matches sit past the offset cap', async () => {
+        const page = await searchBox(callOf(clientOf({ search: async () => ({ items: [item()], truncated: true }) })), 'notes')
+        expect(page.items.map((row) => row.fileId)).toEqual(['file-1'])
+        expect(page.nextMarker).toBeUndefined()
+        expect(page.truncated).toBe(true)
+    })
+
     test('a shared connection says it does not check each person', async () => {
         const status = await testBoxConnection(callOf(clientOf(), {}, { connectionKind: 'shared' }))
         expect(status.detail).toContain('does not check each person')
@@ -1045,6 +1052,7 @@ describe('Box HTTP errors', () => {
         const page = await client.search('notes', ['folder-a'], String(BOX_SEARCH_MAX_OFFSET))
         expect(page.items.map((entry) => entry.id)).toEqual(['file-cap'])
         expect(page.nextMarker).toBeUndefined()
+        expect(page.truncated).toBe(true)
         expect(fetchImpl).toHaveBeenCalledTimes(1)
     })
 

@@ -213,12 +213,14 @@ function noteBoxKept(state, sourceId) {
     state.counters.boxKept = [...kept]
 }
 
-function noteCommittedBoxRemovals(state, rows) {
+function noteCommittedBoxRemovals(state, rows, seenSources) {
     if (!state.boxNodes.size || !rows.length) return
     const pending = new Set(Array.isArray(state.counters.boxSweptIds) ? state.counters.boxSweptIds : [])
     let changed = false
     for (const row of rows) {
         const sourceId = String(row.source_id || '')
+        // A file completed or kept in this scan can still lose older chunks. That is not a removal.
+        if (state.boxDone.has(sourceId) || state.boxKept.has(sourceId) || seenSources.has(sourceId)) continue
         for (const nodeId of state.boxNodes) {
             if (state.boxHold.has(nodeId)) continue
             const prefix = `${nodeId}:`
@@ -848,6 +850,11 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
     await state.persist(true)
     const sweepAction = fault(ctx, 'sweep')
     if (sweepAction === 'pause' || sweepAction === 'cancel') control.stopRequested = sweepAction
+    const seenSources = new Set(
+        (await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ? AND seen_run = ?', [pipeline.id, run.id])).map((row) =>
+            String(row.source_id || '')
+        )
+    )
     const select = 'SELECT chunk_id, source_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
     for (;;) {
         if (control.stopRequested) return false
@@ -860,7 +867,7 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
         })
         state.counters.deleted += ids.length
         state.step('sweep', { deleted: state.counters.deleted })
-        noteCommittedBoxRemovals(state, rows)
+        noteCommittedBoxRemovals(state, rows, seenSources)
         await state.persist(true)
         const batchStop = fault(ctx, 'sweepBatch')
         if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop

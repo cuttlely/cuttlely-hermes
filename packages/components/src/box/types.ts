@@ -16,6 +16,7 @@ export interface BoxItem {
 export interface BoxPage {
     items: BoxItem[]
     nextMarker?: string
+    truncated?: boolean
 }
 
 export interface BoxClient {

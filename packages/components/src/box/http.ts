@@ -199,17 +199,17 @@ function safeCount(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-function nextSearchToken(offset: number, entryCount: number, total: number): string | undefined {
-    if (entryCount <= 0 || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total)) return undefined
+function searchContinuation(offset: number, entryCount: number, total: number): { nextMarker?: string; truncated?: boolean } {
+    if (entryCount <= 0 || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total)) return {}
     const next = offset + entryCount
-    if (!Number.isSafeInteger(next) || next >= total) return undefined
+    if (!Number.isSafeInteger(next) || next >= total) return {}
     const token = String(next)
     try {
         boxSearchOffset(token)
     } catch {
-        return undefined
+        return { truncated: true }
     }
-    return token
+    return { nextMarker: token }
 }
 
 function parseSearchPage(payload: unknown, requestedOffset: number): BoxPage {
@@ -219,7 +219,7 @@ function parseSearchPage(payload: unknown, requestedOffset: number): BoxPage {
     const reported = safeCount(record?.offset)
     const offset = reported !== undefined && reported <= BOX_SEARCH_MAX_OFFSET ? reported : requestedOffset
     const total = safeCount(record?.total_count) ?? 0
-    return { items, nextMarker: nextSearchToken(offset, items.length, total) }
+    return { items, ...searchContinuation(offset, items.length, total) }
 }
 
 function parseUploaded(payload: unknown): BoxItem {

@@ -331,7 +331,7 @@ function counted(detail, processed, unchanged) {
         const edited = await finish('box-repeat')
         check(
             'a run where one file changed reports 1 processed and N-1 unchanged',
-            counted(edited, 1, 2),
+            counted(edited, 1, 2) && edited.counters?.box?.removed === 0 && edited.summary?.box?.removed === 0,
             JSON.stringify({ status: edited.status, error: edited.error, box: edited.counters?.box, summary: edited.summary?.box })
         )
 
