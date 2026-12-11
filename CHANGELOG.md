@@ -4,6 +4,10 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+-   Saving a Dashflows draft checks each card's parameters and fields against its tested source. A missing or changed source still answers 409. When the source is current, every field problem is returned together as 422. Opening, refreshing and published snapshots keep the last saved definition until the next save. [Dashflows](docs/how-to/dashflows.md#build-a-dashboard) [#666](https://github.com/cuttlely/cuttlely/issues/666)
+
 ## [1.8.2] - 2026-12-02
 
 ### Fixed
