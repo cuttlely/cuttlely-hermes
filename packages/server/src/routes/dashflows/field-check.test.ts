@@ -14,21 +14,29 @@ class DashFlowError extends Error {
     }
 }
 const harnessApi = {
-    getHarness: jest.fn(async () => ({ name: 'synthetic-contract' })),
-    saved: jest.fn(async () => ({ id: 'dash-1', revision: 1 })),
-    screenDashboardSave: jest.fn()
+    getHarness: jest.fn(async (_name?: string, _workspace?: string) => ({ name: 'synthetic-contract' })),
+    saved: jest.fn(async (_id?: string | null, _workspace?: string, _userId?: string, _definition?: unknown, _revision?: number) => ({
+        id: 'dash-1',
+        revision: 1
+    })),
+    screenDashboardSave: jest.fn((_definition?: unknown, _record?: unknown) => undefined)
 }
 
 jest.mock('../../services/harnesses', () => ({
     __esModule: true,
-    default: { getHarness: (...args: unknown[]) => harnessApi.getHarness(...args) },
+    default: {
+        getHarness: (name: string, workspace: string) => harnessApi.getHarness(name, workspace)
+    },
     loadHarness: async (file: string) => {
         if (file !== 'dashflows.mjs') throw new Error(`unexpected harness module ${file}`)
         return {
             DashFlowError,
             validateDefinition: (definition: unknown) => definition,
-            screenDashboardSave: (...args: unknown[]) => harnessApi.screenDashboardSave(...args),
-            dashStore: () => ({ save: (...args: unknown[]) => harnessApi.saved(...args) })
+            screenDashboardSave: (definition: unknown, record: unknown) => harnessApi.screenDashboardSave(definition, record),
+            dashStore: () => ({
+                save: (id: string | null, workspace: string, userId: string, definition: unknown, revision?: number) =>
+                    harnessApi.saved(id, workspace, userId, definition, revision)
+            })
         }
     }
 }))
