@@ -317,7 +317,7 @@ A rejection diagnostic staged only with a batch can disappear when the error lim
 
 A new-file upload accepts only a folder id configured on the card. Search, list, read, and ingest still include subfolders. A version upload sends `If-Match` with the etag from the check before the write. Search pages with `offset` and `total_count`. The next offset is emitted only when the page has entries and `offset + entries.length` is still below `total_count`. Folder listing still uses `next_marker`.
 
-Removed file ids are written to the run after each cleanup batch commits, then force-saved before the next batch. A crash at that point keeps the ids. They are published when the sweep finishes. A pause before a batch commits does not report files that are still indexed. A pause after a committed batch keeps those ids for the resumed run.
+Removed file ids are written in the same transaction as the chunk delete. A crash after that transaction commits still has `boxPendingRemoved`. They are published when the sweep finishes. A pause before a batch commits does not report files that are still indexed. A pause after a committed batch keeps those ids for the resumed run.
 
 Search offsets are whole numbers from 0 through 10000. A page token outside that range is refused before the request. When more matches exist but the next offset would pass 10000, the result sets `truncated` and does not offer another offset. A file whose version changed is processed. Its older chunks can be deleted without counting that file as removed.
 

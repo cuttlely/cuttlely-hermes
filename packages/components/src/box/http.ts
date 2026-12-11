@@ -195,31 +195,39 @@ export function boxSearchOffset(token: string | undefined): number {
     return value
 }
 
-function safeCount(value: unknown): number | undefined {
+function responseOffset(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-function searchContinuation(offset: number, entryCount: number, total: number): { nextMarker?: string; truncated?: boolean } {
-    if (entryCount <= 0 || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total)) return {}
-    const next = offset + entryCount
-    if (!Number.isSafeInteger(next) || next >= total) return {}
-    const token = String(next)
+function responseLimit(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function responseTotal(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function searchContinuation(offset: number, limit: number, total: number): { nextMarker?: string; truncated?: boolean } {
+    const nextOffset = offset + limit
+    if (!Number.isSafeInteger(nextOffset) || nextOffset >= total) return {}
+    const token = String(nextOffset)
     try {
         boxSearchOffset(token)
+        return { nextMarker: token }
     } catch {
         return { truncated: true }
     }
-    return { nextMarker: token }
 }
 
-function parseSearchPage(payload: unknown, requestedOffset: number): BoxPage {
+function parseSearchPage(payload: unknown): BoxPage {
     const record = asRecord(payload)
     if (!record || !Array.isArray(record.entries)) throw new BoxOperationError('scan_incomplete', BOX_MESSAGES.incomplete)
     const items = record.entries.map((entry) => parseListedItem(entry))
-    const reported = safeCount(record?.offset)
-    const offset = reported !== undefined && reported <= BOX_SEARCH_MAX_OFFSET ? reported : requestedOffset
-    const total = safeCount(record?.total_count) ?? 0
-    return { items, ...searchContinuation(offset, items.length, total) }
+    const offset = responseOffset(record.offset)
+    const limit = responseLimit(record.limit)
+    const total = responseTotal(record.total_count)
+    if (offset === undefined || limit === undefined || total === undefined) return { items }
+    return { items, ...searchContinuation(offset, limit, total) }
 }
 
 function parseUploaded(payload: unknown): BoxItem {
@@ -369,7 +377,7 @@ export function createBoxHttpClient(args: { accessToken: string; fetch?: FetchIm
             url.searchParams.set('limit', String(BOX_PAGE_LIMIT))
             url.searchParams.set('offset', String(offset))
             url.searchParams.set('fields', FIELDS)
-            return parseSearchPage(await getJson(url.toString()), offset)
+            return parseSearchPage(await getJson(url.toString()))
         },
         async getFile(fileId) {
             return parseFileItem(await getJson(itemUrl('files', fileId)))

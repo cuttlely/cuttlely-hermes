@@ -645,7 +645,7 @@ function counted(detail, processed, unchanged) {
                 batchPaused.id
             ])
         ).map((row) => String(row.source_id || ''))
-        const batchSwept = Array.isArray(batchPaused.counters?.boxSweptIds) ? batchPaused.counters.boxSweptIds : []
+        const batchSwept = Array.isArray(batchPaused.counters?.boxPendingRemoved) ? batchPaused.counters.boxPendingRemoved : []
         const batchLeftId = batchLeft[0]?.startsWith('box-batch:') ? batchLeft[0].slice('box-batch:'.length) : ''
         check(
             'a pause after a committed sweep batch keeps that removal and leaves the next batch indexed',
@@ -711,7 +711,9 @@ function counted(detail, processed, unchanged) {
                 crashBatchHeld.id
             ])
         ).map((row) => String(row.source_id || ''))
-        const crashBatchSwept = Array.isArray(crashBatchHeld.counters?.boxSweptIds) ? crashBatchHeld.counters.boxSweptIds : []
+        const crashBatchSwept = Array.isArray(crashBatchHeld.counters?.boxPendingRemoved)
+            ? crashBatchHeld.counters.boxPendingRemoved
+            : []
         const crashBatchLeftId = crashBatchLeft[0]?.startsWith('box-batch-crash:') ? crashBatchLeft[0].slice('box-batch-crash:'.length) : ''
         check(
             'a crash after a committed sweep batch keeps that removal',

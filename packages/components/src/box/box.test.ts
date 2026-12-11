@@ -1123,18 +1123,52 @@ describe('Box HTTP errors', () => {
         }
     })
 
-    test('an empty search page does not continue even when the total is larger', async () => {
+    test.each([
+        ['short', 1],
+        ['empty', 0]
+    ])('a %s search page advances by the response limit', async (_kind, count) => {
+        const entry = {
+            id: 'file-short',
+            type: 'file',
+            name: 'short.txt',
+            etag: '1',
+            size: 1,
+            file_version: { id: 'v1' },
+            parent: { id: 'folder-a' },
+            path_collection: { entries: [{ id: '0' }, { id: 'folder-a' }] }
+        }
         const fetchImpl = jest.fn(async () => ({
             ok: true,
             status: 200,
             headers: { get: () => null },
-            text: async () => JSON.stringify({ total_count: 101, offset: 0, limit: 100, entries: [] }),
+            text: async () =>
+                JSON.stringify({
+                    offset: 0,
+                    limit: 100,
+                    total_count: 201,
+                    entries: Array.from({ length: count }, () => entry)
+                }),
             arrayBuffer: async () => Buffer.from('')
         }))
         const client = createBoxHttpClient({ accessToken: 'synthetic-access', fetch: fetchImpl })
         const page = await client.search('notes', ['folder-a'])
-        expect(page.items).toHaveLength(0)
+        expect(page.items).toHaveLength(count)
+        expect(page.nextMarker).toBe('100')
+        expect(page.truncated).toBeUndefined()
+    })
+
+    test('a search page without a positive limit does not continue', async () => {
+        const fetchImpl = jest.fn(async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            text: async () => JSON.stringify({ offset: 0, total_count: 201, entries: [] }),
+            arrayBuffer: async () => Buffer.from('')
+        }))
+        const client = createBoxHttpClient({ accessToken: 'synthetic-access', fetch: fetchImpl })
+        const page = await client.search('notes', ['folder-a'])
         expect(page.nextMarker).toBeUndefined()
+        expect(page.truncated).toBeUndefined()
     })
 
     test('list and search drop web links and other non-file types', async () => {

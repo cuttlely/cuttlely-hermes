@@ -1,6 +1,7 @@
 // An ETL pipeline with Include subfolders reads a paged child folder through the existing Box listing.
 import { createRequire } from 'node:module'
 import { describe, it } from 'node:test'
+import { CrashSignal } from '../packages/etl/faults.mjs'
 import { api, check, WS } from '../packages/etl/check/lib.mjs'
 
 const require = createRequire(import.meta.url)
@@ -261,6 +262,111 @@ describe('Box nested ETL', () => {
                     detail.counters?.box?.processed === 0 &&
                     !sources.includes('box-move:file-race'),
                 JSON.stringify({ downloads, status: detail.status, error: detail.error, box: detail.counters?.box, sources })
+            )
+        } finally {
+            api.configureRunner({ contextFor: () => ({}) })
+        }
+    })
+
+    it('keeps a removal saved in the sweep delete when the process stops after that commit', async () => {
+        let hideNested = false
+        let crashAfterCommit = false
+        const sweepCall = {
+            ...call,
+            client: {
+                ...call.client,
+                async listFolder(folderId, marker) {
+                    if (hideNested && folderId === 'folder-child') return { items: [] }
+                    return call.client.listFolder(folderId, marker)
+                }
+            }
+        }
+        const sweepInit = async (nodeData) => {
+            const pinned = typeof nodeData.inputs?.boxPinnedVersion === 'string' ? nodeData.inputs.boxPinnedVersion : ''
+            const selected = nodeData.inputs?.selectedFiles
+            const fileIds = typeof selected === 'string' && selected ? [selected] : undefined
+            const options = {}
+            if (nodeData.inputs?.boxMetadataOnly) options.metadataOnly = true
+            if (pinned) options.pinnedVersion = pinned
+            const result = await ingestBox(
+                sweepCall,
+                { fileIds, recursive: nodeData.inputs?.includeSubfolders === true, maxFiles: 100 },
+                [],
+                options
+            )
+            return documentsForIndex(result)
+        }
+        const sweepFlow = {
+            ...flow,
+            nodes: flow.nodes.map((node) =>
+                node.id === 'box-nested'
+                    ? { ...node, id: 'box-sweep-crash' }
+                    : node.id === 'vs'
+                    ? { ...node, data: { ...node.data, inputs: { collection: 'box-sweep-crash' } } }
+                    : node
+            ),
+            edges: flow.edges.map((edge) => ({
+                ...edge,
+                source: edge.source === 'box-nested' ? 'box-sweep-crash' : edge.source
+            }))
+        }
+        const etlStore = await import('../packages/etl/store.mjs')
+        api.configureRunner({
+            contextFor: () => ({
+                componentNodes: { box: { init: sweepInit } },
+                workspaceId: WS,
+                faults: {
+                    sweepDeleteCommitted() {
+                        if (crashAfterCommit) throw new CrashSignal('sweepDeleteCommitted')
+                    }
+                }
+            })
+        })
+        try {
+            const saved = await api.recordVersion({
+                workspaceId: WS,
+                id: 'box-sweep-crash',
+                name: 'Box sweep crash',
+                flowData: sweepFlow
+            })
+            check('a sweep-crash pipeline compiles', saved.problems.length === 0, saved.problems.join('; '))
+            const indexed = await api.startRun('box-sweep-crash', { mode: 'incremental', settings })
+            await api.waitForIdle()
+            const indexedDetail = JSON.parse(JSON.stringify(await api.runDetail(indexed.id)))
+            check(
+                'the sweep-crash pipeline indexes the nested file first',
+                indexedDetail.status === 'succeeded' && indexedDetail.counters?.box?.processed === 3,
+                JSON.stringify({ status: indexedDetail.status, error: indexedDetail.error, box: indexedDetail.counters?.box })
+            )
+            hideNested = true
+            crashAfterCommit = true
+            const crashed = await api.startRun('box-sweep-crash', { mode: 'incremental', settings })
+            await api.waitForIdle()
+            const held = JSON.parse(JSON.stringify(await api.runDetail(crashed.id)))
+            const pending = Array.isArray(held.counters?.boxPendingRemoved) ? held.counters.boxPendingRemoved : []
+            const left = (await etlStore.all('SELECT source_id FROM records WHERE pipeline_id = ?', ['box-sweep-crash'])).map(
+                (row) => row.source_id
+            )
+            check(
+                'a crash after the sweep delete commits keeps the removed file id',
+                held.status === 'running' &&
+                    held.checkpoint?.phase === 'sweep' &&
+                    pending.includes('nested-1') &&
+                    !left.includes('box-sweep-crash:nested-1'),
+                JSON.stringify({ status: held.status, error: held.error, checkpoint: held.checkpoint, pending, left })
+            )
+            crashAfterCommit = false
+            const resumed = await api.resumeInterruptedRuns()
+            check('restart resumes the sweep after the committed delete', resumed.includes(held.id), resumed.join())
+            await api.waitForIdle()
+            const done = JSON.parse(JSON.stringify(await api.runDetail(held.id)))
+            check(
+                'resume reports the removal saved with the delete',
+                done.status === 'succeeded' &&
+                    done.counters?.box?.removed === 1 &&
+                    done.summary?.box?.removedIds?.includes('nested-1') &&
+                    done.counters?.box?.removedIds?.includes('nested-1'),
+                JSON.stringify({ status: done.status, error: done.error, box: done.counters?.box, summary: done.summary?.box })
             )
         } finally {
             api.configureRunner({ contextFor: () => ({}) })

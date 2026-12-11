@@ -215,7 +215,7 @@ function noteBoxKept(state, sourceId) {
 
 function noteCommittedBoxRemovals(state, rows, seenSources) {
     if (!state.boxNodes.size || !rows.length) return
-    const pending = new Set(Array.isArray(state.counters.boxSweptIds) ? state.counters.boxSweptIds : [])
+    const pending = new Set(Array.isArray(state.counters.boxPendingRemoved) ? state.counters.boxPendingRemoved : [])
     let changed = false
     for (const row of rows) {
         const sourceId = String(row.source_id || '')
@@ -231,7 +231,7 @@ function noteCommittedBoxRemovals(state, rows, seenSources) {
             changed = true
         }
     }
-    if (changed) state.counters.boxSweptIds = [...pending]
+    if (changed) state.counters.boxPendingRemoved = [...pending]
 }
 
 async function keepBoxSources(pipelineId, runId, nodeIds) {
@@ -862,13 +862,26 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
         if (!rows.length) break
         const ids = rows.map((row) => row.chunk_id)
         await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
-        await etlStore.tx(async (t) => {
-            await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
-        })
-        state.counters.deleted += ids.length
-        state.step('sweep', { deleted: state.counters.deleted })
-        noteCommittedBoxRemovals(state, rows, seenSources)
-        await state.persist(true)
+        const deletedBefore = state.counters.deleted
+        const sweepBefore = state.steps.sweep ? { ...state.steps.sweep } : undefined
+        const pendingBefore = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : undefined
+        try {
+            await etlStore.tx(async (t) => {
+                await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
+                state.counters.deleted += ids.length
+                state.step('sweep', { deleted: state.counters.deleted })
+                noteCommittedBoxRemovals(state, rows, seenSources)
+                await state.persist(true, t)
+            })
+        } catch (error) {
+            state.counters.deleted = deletedBefore
+            if (sweepBefore) state.steps.sweep = sweepBefore
+            else delete state.steps.sweep
+            if (pendingBefore) state.counters.boxPendingRemoved = pendingBefore
+            else delete state.counters.boxPendingRemoved
+            throw error
+        }
+        fault(ctx, 'sweepDeleteCommitted')
         const batchStop = fault(ctx, 'sweepBatch')
         if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop
         await yieldToLoop()
@@ -1135,7 +1148,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             return await getRun(run.id)
         }
         if (state.boxNodes.size) {
-            const removedIds = Array.isArray(state.counters.boxSweptIds) ? [...state.counters.boxSweptIds] : []
+            const removedIds = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : []
             const box = boxTotals(state)
             box.removed = removedIds.length
             box.removedIds = removedIds
