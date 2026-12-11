@@ -1,5 +1,5 @@
 import { BoxOperationError } from './errors'
-import { BOX_API_ORIGIN, BOX_MESSAGES, BOX_PAGE_LIMIT, BOX_REQUEST_TIMEOUT_MS, BOX_UPLOAD_ORIGIN } from './messages'
+import { BOX_API_ORIGIN, BOX_MESSAGES, BOX_PAGE_LIMIT, BOX_REQUEST_TIMEOUT_MS, BOX_SEARCH_MAX_OFFSET, BOX_UPLOAD_ORIGIN } from './messages'
 import { BoxClient, BoxItem, BoxPage } from './types'
 
 type ByteReader = {
@@ -181,24 +181,45 @@ function parsePage(payload: unknown): BoxPage {
     return { items, nextMarker: marker }
 }
 
-function finiteOffset(value: unknown, fallback: number): number {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
+function badOffset(): BoxOperationError {
+    return new BoxOperationError('bad_input', BOX_MESSAGES.badOffset)
+}
+
+// A canonical offset is the decimal form of a safe integer from 0 through Box's search cap.
+// Leading zeros, signs, fractions, and any other shape are refused.
+export function boxSearchOffset(token: string | undefined): number {
+    if (token === undefined) return 0
+    if (!/^(0|[1-9][0-9]*)$/.test(token)) throw badOffset()
+    const value = Number(token)
+    if (!Number.isSafeInteger(value) || value < 0 || value > BOX_SEARCH_MAX_OFFSET || String(value) !== token) throw badOffset()
+    return value
+}
+
+function safeCount(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function nextSearchToken(offset: number, entryCount: number, total: number): string | undefined {
+    if (entryCount <= 0 || !Number.isSafeInteger(offset) || !Number.isSafeInteger(total)) return undefined
+    const next = offset + entryCount
+    if (!Number.isSafeInteger(next) || next >= total) return undefined
+    const token = String(next)
+    try {
+        boxSearchOffset(token)
+    } catch {
+        return undefined
+    }
+    return token
 }
 
 function parseSearchPage(payload: unknown, requestedOffset: number): BoxPage {
     const record = asRecord(payload)
     if (!record || !Array.isArray(record.entries)) throw new BoxOperationError('scan_incomplete', BOX_MESSAGES.incomplete)
     const items = record.entries.map((entry) => parseListedItem(entry))
-    const offset = finiteOffset(record.offset, requestedOffset)
-    const total = finiteOffset(record.total_count, 0)
-    const next = items.length > 0 && offset + items.length < total ? String(offset + items.length) : undefined
-    return { items, nextMarker: next }
-}
-
-function requestedOffset(marker?: string): number {
-    if (!marker) return 0
-    const value = Number(marker)
-    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+    const reported = safeCount(record?.offset)
+    const offset = reported !== undefined && reported <= BOX_SEARCH_MAX_OFFSET ? reported : requestedOffset
+    const total = safeCount(record?.total_count) ?? 0
+    return { items, nextMarker: nextSearchToken(offset, items.length, total) }
 }
 
 function parseUploaded(payload: unknown): BoxItem {
@@ -341,7 +362,7 @@ export function createBoxHttpClient(args: { accessToken: string; fetch?: FetchIm
         },
         listFolder,
         async search(query, ancestorFolderIds, marker) {
-            const offset = requestedOffset(marker)
+            const offset = boxSearchOffset(marker)
             const url = new URL(`${BOX_API_ORIGIN}/2.0/search`)
             url.searchParams.set('query', query)
             url.searchParams.set('ancestor_folder_ids', ancestorFolderIds.join(','))

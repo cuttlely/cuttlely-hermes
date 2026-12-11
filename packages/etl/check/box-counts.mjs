@@ -52,6 +52,7 @@ let guardScan = 'first'
 let tallyPass = 'first'
 let planSkipPass = 'first'
 let batchPass = 'first'
+let batchCrashPass = 'first'
 let boxInterrupt = ''
 const BATCH_REMOVED = 501
 let orderStop = false
@@ -205,9 +206,10 @@ const box = {
             const fileId = String(nodeData.inputs?.selectedFiles || '')
             return [{ pageContent: `text ${fileId}`, metadata: { source: fileId } }]
         }
-        if (nodeData.id === 'box-batch') {
+        if (nodeData.id === 'box-batch' || nodeData.id === 'box-batch-crash') {
+            const pass = nodeData.id === 'box-batch-crash' ? batchCrashPass : batchPass
             const files = [{ fileId: 'file-stay', version: 'v1' }]
-            if (batchPass === 'first') {
+            if (pass === 'first') {
                 for (let i = 0; i < BATCH_REMOVED; i += 1) files.push({ fileId: `extra-${i}`, version: 'v1' })
             }
             if (nodeData.inputs?.boxMetadataOnly) {
@@ -288,6 +290,7 @@ function counted(detail, processed, unchanged) {
                 },
                 sweepBatch() {
                     if (boxInterrupt === 'pause-sweep-batch') return 'pause'
+                    if (boxInterrupt === 'crash-sweep-batch') throw new CrashSignal('sweepBatch')
                     return undefined
                 },
                 afterUnit(item) {
@@ -683,6 +686,73 @@ function counted(detail, processed, unchanged) {
                 error: batchDone.error,
                 box: batchDone.counters?.box,
                 summary: batchDone.summary?.box
+            })
+        )
+
+        const crashBatchSaved = await api.recordVersion({
+            workspaceId: WS,
+            id: 'box-batch-crash',
+            name: 'Box batch crash',
+            flowData: flow(['box-batch-crash'], 'box-batch-crash')
+        })
+        check('a crash-after-batch pipeline compiles', crashBatchSaved.problems.length === 0, crashBatchSaved.problems.join('; '))
+        const crashBatchIndexed = await finish('box-batch-crash')
+        check(
+            'the crash-after-batch pipeline indexes every file first',
+            crashBatchIndexed.status === 'succeeded' && crashBatchIndexed.counters?.box?.processed === BATCH_REMOVED + 1,
+            JSON.stringify({ status: crashBatchIndexed.status, error: crashBatchIndexed.error, box: crashBatchIndexed.counters?.box })
+        )
+        batchCrashPass = 'second'
+        boxInterrupt = 'crash-sweep-batch'
+        const crashBatchHeld = await finish('box-batch-crash')
+        const crashBatchLeft = (
+            await etlStore.all('SELECT source_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?)', [
+                'box-batch-crash',
+                crashBatchHeld.id
+            ])
+        ).map((row) => String(row.source_id || ''))
+        const crashBatchSwept = Array.isArray(crashBatchHeld.counters?.boxSweptIds) ? crashBatchHeld.counters.boxSweptIds : []
+        const crashBatchLeftId = crashBatchLeft[0]?.startsWith('box-batch-crash:') ? crashBatchLeft[0].slice('box-batch-crash:'.length) : ''
+        check(
+            'a crash after a committed sweep batch keeps that removal',
+            crashBatchHeld.status === 'running' &&
+                crashBatchHeld.checkpoint?.phase === 'sweep' &&
+                crashBatchHeld.counters?.box?.removed === 0 &&
+                crashBatchLeft.length === 1 &&
+                crashBatchSwept.length === BATCH_REMOVED - 1 &&
+                crashBatchLeftId &&
+                !crashBatchSwept.includes(crashBatchLeftId),
+            JSON.stringify({
+                status: crashBatchHeld.status,
+                error: crashBatchHeld.error,
+                checkpoint: crashBatchHeld.checkpoint,
+                left: crashBatchLeft.length,
+                swept: crashBatchSwept.length,
+                removed: crashBatchHeld.counters?.box?.removed
+            })
+        )
+        boxInterrupt = ''
+        const crashBatchResumed = await api.resumeInterruptedRuns()
+        check(
+            'restart resumes the sweep after the committed batch',
+            crashBatchResumed.includes(crashBatchHeld.id),
+            crashBatchResumed.join()
+        )
+        await api.waitForIdle()
+        const crashBatchDone = JSON.parse(JSON.stringify(await api.runDetail(crashBatchHeld.id)))
+        check(
+            'restart after a committed sweep batch reports every removal',
+            crashBatchDone.status === 'succeeded' &&
+                crashBatchDone.counters?.box?.removed === BATCH_REMOVED &&
+                crashBatchDone.summary?.box?.removedIds?.includes(crashBatchLeftId) &&
+                crashBatchDone.counters?.box?.removedIds?.length === BATCH_REMOVED &&
+                !(await sourceIds('box-batch-crash')).includes(`box-batch-crash:${crashBatchLeftId}`) &&
+                (await sourceIds('box-batch-crash')).includes('box-batch-crash:file-stay'),
+            JSON.stringify({
+                status: crashBatchDone.status,
+                error: crashBatchDone.error,
+                box: crashBatchDone.counters?.box,
+                summary: crashBatchDone.summary?.box
             })
         )
 

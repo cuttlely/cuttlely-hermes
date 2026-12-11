@@ -858,9 +858,9 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
         await etlStore.tx(async (t) => {
             await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
         })
-        noteCommittedBoxRemovals(state, rows)
         state.counters.deleted += ids.length
         state.step('sweep', { deleted: state.counters.deleted })
+        noteCommittedBoxRemovals(state, rows)
         await state.persist(true)
         const batchStop = fault(ctx, 'sweepBatch')
         if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop

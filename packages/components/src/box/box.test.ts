@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import { BoxOperationError, publicBoxError, redactSecrets } from './errors'
 import { createBoxHttpClient } from './http'
-import { BOX_MESSAGES } from './messages'
+import { BOX_MESSAGES, BOX_SEARCH_MAX_OFFSET } from './messages'
 import {
     coordinateTokenRefresh,
     createBoxFile,
@@ -1010,6 +1010,72 @@ describe('Box HTTP errors', () => {
         expect(second.items).toHaveLength(1)
         expect(second.items[0]?.id).toBe('file-100')
         expect(second.nextMarker).toBeUndefined()
+    })
+
+    test('a search offset at the cap is sent and a continuation past the cap is not returned', async () => {
+        const fetchImpl = jest.fn(async (url: string) => {
+            const parsed = new URL(String(url))
+            expect(parsed.searchParams.get('offset')).toBe(String(BOX_SEARCH_MAX_OFFSET))
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => null },
+                text: async () =>
+                    JSON.stringify({
+                        total_count: 20000,
+                        offset: BOX_SEARCH_MAX_OFFSET,
+                        limit: 100,
+                        entries: [
+                            {
+                                id: 'file-cap',
+                                type: 'file',
+                                name: 'cap.txt',
+                                etag: '1',
+                                size: 1,
+                                file_version: { id: 'v1' },
+                                parent: { id: 'folder-a' },
+                                path_collection: { entries: [{ id: '0' }, { id: 'folder-a' }] }
+                            }
+                        ]
+                    }),
+                arrayBuffer: async () => Buffer.from('')
+            }
+        })
+        const client = createBoxHttpClient({ accessToken: 'synthetic-access', fetch: fetchImpl })
+        const page = await client.search('notes', ['folder-a'], String(BOX_SEARCH_MAX_OFFSET))
+        expect(page.items.map((entry) => entry.id)).toEqual(['file-cap'])
+        expect(page.nextMarker).toBeUndefined()
+        expect(fetchImpl).toHaveBeenCalledTimes(1)
+    })
+
+    test.each([
+        ['malformed', ''],
+        ['malformed', '01'],
+        ['malformed', '1.5'],
+        ['malformed', 'abc'],
+        ['malformed', '+10'],
+        ['negative', '-1'],
+        ['unsafe', '9007199254740993'],
+        ['unsafe', '99999999999999999999'],
+        ['over-cap', '10000'],
+        ['over-cap', '10001'],
+        ['injection', '1 OR 1=1'],
+        ['injection', '100;drop'],
+        ['injection', '0\n1']
+    ])('a %s search offset is refused before the request', async (_kind, token) => {
+        const fetchImpl = jest.fn()
+        const client = createBoxHttpClient({ accessToken: 'synthetic-access', fetch: fetchImpl })
+        await expect(client.search('notes', ['folder-a'], token)).rejects.toMatchObject({
+            code: 'bad_input',
+            message: BOX_MESSAGES.badOffset
+        })
+        expect(fetchImpl).not.toHaveBeenCalled()
+        try {
+            await client.search('notes', ['folder-a'], token)
+        } catch (error) {
+            expect(publicBoxError(error).message).toBe(BOX_MESSAGES.badOffset)
+            if (token) expect(publicBoxError(error).message).not.toContain(token)
+        }
     })
 
     test('an empty search page does not continue even when the total is larger', async () => {
