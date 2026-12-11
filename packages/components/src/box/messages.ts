@@ -37,8 +37,8 @@ export const BOX_DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 export const BOX_DEFAULT_MAX_FILES = 100
 export const BOX_DEFAULT_MAX_PAGES = 50
 export const BOX_PAGE_LIMIT = 100
-// Box rejects a search offset of 10000 or more.
-export const BOX_SEARCH_MAX_OFFSET = 9999
+// Box search offsets run from 0 through 10000.
+export const BOX_SEARCH_MAX_OFFSET = 10000
 export const BOX_REQUEST_TIMEOUT_MS = 30_000
 export const BOX_MAX_ATTEMPTS = 3
 export const BOX_TEXT_EXTENSIONS = ['txt', 'md', 'csv', 'json']

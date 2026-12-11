@@ -1056,6 +1056,44 @@ describe('Box HTTP errors', () => {
         expect(fetchImpl).toHaveBeenCalledTimes(1)
     })
 
+    test('search continues through offset 10000', async () => {
+        const entry = {
+            id: 'file-near',
+            type: 'file',
+            name: 'near.txt',
+            etag: '1',
+            size: 1,
+            file_version: { id: 'v1' },
+            parent: { id: 'folder-a' },
+            path_collection: { entries: [{ id: '0' }, { id: 'folder-a' }] }
+        }
+        const fetchImpl = jest.fn(async (url: string) => {
+            const offset = Number(new URL(String(url)).searchParams.get('offset') || '0')
+            const count = offset === 9900 ? 100 : 1
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => null },
+                text: async () =>
+                    JSON.stringify({
+                        total_count: 20000,
+                        offset,
+                        limit: 100,
+                        entries: Array.from({ length: count }, (_, index) => ({ ...entry, id: `file-${offset + index}` }))
+                    }),
+                arrayBuffer: async () => Buffer.from('')
+            }
+        })
+        const client = createBoxHttpClient({ accessToken: 'synthetic-access', fetch: fetchImpl })
+        const near = await client.search('notes', ['folder-a'], '9900')
+        expect(near.items).toHaveLength(100)
+        expect(near.nextMarker).toBe('10000')
+        expect(near.truncated).toBeUndefined()
+        const atCap = await client.search('notes', ['folder-a'], near.nextMarker)
+        expect(atCap.nextMarker).toBeUndefined()
+        expect(atCap.truncated).toBe(true)
+    })
+
     test.each([
         ['malformed', ''],
         ['malformed', '01'],
@@ -1065,7 +1103,6 @@ describe('Box HTTP errors', () => {
         ['negative', '-1'],
         ['unsafe', '9007199254740993'],
         ['unsafe', '99999999999999999999'],
-        ['over-cap', '10000'],
         ['over-cap', '10001'],
         ['injection', '1 OR 1=1'],
         ['injection', '100;drop'],

@@ -319,7 +319,7 @@ A new-file upload accepts only a folder id configured on the card. Search, list,
 
 Removed file ids are written to the run after each cleanup batch commits, then force-saved before the next batch. A crash at that point keeps the ids. They are published when the sweep finishes. A pause before a batch commits does not report files that are still indexed. A pause after a committed batch keeps those ids for the resumed run.
 
-Search offsets are whole numbers from 0 through 9999. A page token outside that range is refused before the request. When more matches exist but the next offset would pass 9999, the result sets `truncated` and does not offer another offset. A file whose version changed is processed. Its older chunks can be deleted without counting that file as removed.
+Search offsets are whole numbers from 0 through 10000. A page token outside that range is refused before the request. When more matches exist but the next offset would pass 10000, the result sets `truncated` and does not offer another offset. A file whose version changed is processed. Its older chunks can be deleted without counting that file as removed.
 
 ## Pause and cancel skip the pipeline lock
 
