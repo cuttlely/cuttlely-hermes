@@ -4,6 +4,10 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+-   Saving a Dashflows dashboard keeps the creator as the owner and records the person who saved it as the last editor. A scheduled refresh checks the creator's current team access. A manual refresh uses the permission of the person who clicks it. A dashboard saved before this fix keeps the last saver as owner, because the original creator cannot be recovered. [Dashflows](docs/how-to/dashflows.md)
+
 ## [1.8.2] - 2026-12-02
 
 ### Fixed
