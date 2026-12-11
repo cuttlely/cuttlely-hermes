@@ -304,7 +304,10 @@ Answer table sorting: `packages/chat-widget/src/tables.js` owns the shared row-i
 
 ## Dashflows BETA
 
--   `docs/how-to/dashflows.md`: builder, source contracts, refresh, team publication and operating limits.
+-   `docs/how-to/dashflows.md`: builder, source contracts, refresh, team publication and operating limits. The Build a dashboard section describes the save-time field check.
+-   `packages/harness/runtime/pinned-query.mjs`: `collectParamProblems` shares parameter rules with a compiled pin and a dashboard card. `packages/harness/runtime/pinned-query.test.mjs` covers the pin path.
+-   `packages/harness/dashflows.mjs`: `validateBindings` and `screenDashboardSave`. `packages/harness/dashflows.test.mjs` uses synthetic fixtures for a valid card, each field problem, several problems together, and a 409 conflict before 422.
+-   `packages/server/src/routes/dashflows/field-check.test.ts`: the save route returns 422 with the problem list and 409 without one. `packages/server/src/middlewares/errors/` copies only the card id, field, code and message onto the JSON error.
 -   `packages/harness/dashflows.mjs` and its co-located tests: typed materialization and SQLite snapshot storage.
 -   `packages/harness/dashflows-postgres.mjs`, `dashflows-postgres.test.mjs` and `test/dashflows-pg.mjs`: the application-database backend, boot copy/verify, rollback and privilege refusal behind `CUTTLELY_APP_DATABASE_STORES`; `dashflows.test.mjs` runs its store suite on both backends.
 -   `packages/server/src/services/dashflows/` and `routes/dashflows/`: authenticated workspace API and schedule polling.

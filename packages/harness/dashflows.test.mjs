@@ -11,6 +11,8 @@ import {
     materialize,
     openDashStore,
     openSqliteDashStore,
+    screenDashboardSave,
+    validateBindings,
     validateDefinition,
     validateSnapshot
 } from './dashflows.mjs'
@@ -187,6 +189,263 @@ test('definition bounds, unique identities and explicit scope are enforced', () 
         { cards: [{ ...card, valueField: '__proto__' }] }
     ])
         assert.throws(() => validateDefinition({ ...definition, ...patch }))
+})
+const bindingSource = {
+    key: 'analyst:0:sample-pin',
+    name: queryName('monthly'),
+    hash: 'ab'.repeat(32),
+    params: [
+        { name: 'month', type: 'date', required: true },
+        { name: 'region', type: 'text', required: false, default: 'North', allowedValues: ['North', 'South'] },
+        { name: 'limit_n', type: 'int8', required: false, default: '10', min: '1', max: '100' },
+        { name: 'amount_min', type: 'numeric', required: false, min: '0', max: '5' },
+        { name: 'active', type: 'bool', required: false, default: false }
+    ],
+    columns: [
+        { name: 'region', type: 'text' },
+        { name: 'amount', type: 'numeric' },
+        { name: 'bucket', type: 'int4' },
+        { name: 'share', type: 'float8' },
+        { name: 'payload', type: 'jsonb' }
+    ]
+}
+const bindingCard = (patch = {}) => ({
+    id: 'card-1',
+    title: 'Regional amount',
+    kind: 'bar',
+    source: bindingSource.key,
+    hash: bindingSource.hash,
+    params: { month: '2026-10-01' },
+    scope: 'October 2026 / all regions',
+    valueField: 'amount',
+    labelField: 'region',
+    x: 0,
+    y: 0,
+    ...patch
+})
+const bindingDefinition = (cards) => ({
+    title: 'Synthetic source dashboard',
+    harness: harness.name,
+    intervalSeconds: 0,
+    cards
+})
+const bindingCodes = (cards, items = [bindingSource]) =>
+    validateBindings(bindingDefinition(cards), items).map((problem) => `${problem.cardId}:${problem.field}:${problem.code}`)
+
+test('a valid card matches its catalog source, including defaults and numeric column types', () => {
+    assert.deepEqual(validateBindings(definition, catalog(harness)), [])
+    assert.deepEqual(validateBindings(bindingDefinition([bindingCard()]), [bindingSource]), [])
+    assert.deepEqual(
+        validateBindings(bindingDefinition([bindingCard({ params: { month: '2026-10-01', active: false } })]), [bindingSource]),
+        []
+    )
+    const withDefault = {
+        ...bindingSource,
+        params: [{ name: 'month', type: 'date', required: true, default: '2026-01-01' }]
+    }
+    assert.deepEqual(validateBindings(bindingDefinition([bindingCard({ params: {} })]), [withDefault]), [])
+    const numericChoice = {
+        ...bindingSource,
+        params: [{ name: 'amount_min', type: 'numeric', required: true, allowedValues: [1.5] }]
+    }
+    assert.deepEqual(validateBindings(bindingDefinition([bindingCard({ params: { amount_min: '1.50' } })]), [numericChoice]), [])
+    assert.deepEqual(
+        validateBindings(bindingDefinition([bindingCard({ params: { month: '2026-10-01', limit_n: 1 } })]), [bindingSource]),
+        []
+    )
+    assert.deepEqual(
+        validateBindings(bindingDefinition([bindingCard({ params: { month: '2026-10-01', limit_n: '100', amount_min: '5' } })]), [
+            bindingSource
+        ]),
+        []
+    )
+    for (const type of [
+        'numeric',
+        'int2',
+        'int4',
+        'int8',
+        'float4',
+        'float8',
+        'smallint',
+        'integer',
+        'bigint',
+        'real',
+        'double precision'
+    ]) {
+        const item = {
+            ...bindingSource,
+            columns: [
+                { name: 'amount', type },
+                { name: 'region', type: 'text' }
+            ]
+        }
+        assert.deepEqual(validateBindings(bindingDefinition([bindingCard()]), [item]), [], type)
+    }
+    for (const kind of ['bar', 'trend', 'donut']) {
+        assert.deepEqual(validateBindings(bindingDefinition([bindingCard({ kind })]), [bindingSource]), [], kind)
+    }
+    assert.deepEqual(
+        validateBindings(
+            bindingDefinition([
+                bindingCard({
+                    kind: 'table',
+                    valueField: '',
+                    labelField: '',
+                    columns: ['region', 'amount', 'bucket']
+                })
+            ]),
+            [bindingSource]
+        ),
+        []
+    )
+    assert.deepEqual(
+        validateBindings(
+            bindingDefinition([
+                bindingCard({
+                    rowsPath: 'payload.rows',
+                    valueField: 'nested_total',
+                    labelField: 'nested_label',
+                    columns: ['not_a_tested_column']
+                })
+            ]),
+            [bindingSource]
+        ),
+        []
+    )
+})
+test('each binding rule reports a plain-language problem and a valid value does not', () => {
+    const problemsFor = (patch, items) => validateBindings(bindingDefinition([bindingCard(patch)]), items || [bindingSource])
+    const one = (patch, code, field) => {
+        const problems = problemsFor(patch)
+        assert.equal(problems.length, 1, JSON.stringify(problems))
+        assert.equal(problems[0].code, code)
+        assert.equal(problems[0].field, field)
+        assert.equal(problems[0].cardId, 'card-1')
+        assert.match(problems[0].message, /Regional amount/)
+        return problems[0]
+    }
+    one({ params: { month: '2026-10-01', extra: 'no' } }, 'unknown_param', 'params.extra')
+    one({ params: {} }, 'missing_param', 'params.month')
+    assert.match(one({ params: { month: 'yesterday' } }, 'param_type', 'params.month').message, /date/)
+    one({ params: null }, 'param_type', 'params')
+    assert.match(one({ params: null }, 'param_type', 'params').message, /must be an object/)
+    one({ params: { month: '2026-10-01', region: 'East' } }, 'param_not_allowed', 'params.region')
+    assert.match(one({ params: { month: '2026-10-01', region: 'south' } }, 'param_not_allowed', 'params.region').message, /allowed/)
+    assert.match(one({ params: { month: '2026-10-01', limit_n: '0' } }, 'param_range', 'params.limit_n').message, /between 1 and 100/)
+    assert.match(one({ params: { month: '2026-10-01', limit_n: '101' } }, 'param_range', 'params.limit_n').message, /between 1 and 100/)
+    const minOnly = { ...bindingSource, params: [{ name: 'limit_n', type: 'int8', required: true, min: '1' }] }
+    const maxOnly = { ...bindingSource, params: [{ name: 'limit_n', type: 'int8', required: true, max: '100' }] }
+    assert.match(problemsFor({ params: { limit_n: '0' } }, [minOnly])[0].message, /at least 1/)
+    assert.match(problemsFor({ params: { limit_n: '101' } }, [maxOnly])[0].message, /at most 100/)
+    assert.match(
+        one({ params: { month: '2026-10-01', amount_min: '-0.01' } }, 'param_range', 'params.amount_min').message,
+        /between 0 and 5/
+    )
+    one({ params: { month: '2026-10-01', active: 'yes' } }, 'param_type', 'params.active')
+    one({ valueField: 'missing_measure' }, 'value_field_missing', 'valueField')
+    assert.match(one({ valueField: 'region' }, 'value_field_type', 'valueField').message, /numeric/)
+    one({ labelField: 'missing_label' }, 'label_field_missing', 'labelField')
+    assert.match(
+        one({ kind: 'table', valueField: '', labelField: '', columns: ['region', 'ghost'] }, 'column_missing', 'columns.ghost').message,
+        /ghost/
+    )
+    const nested = one({ rowsPath: 'missing.rows' }, 'rows_path', 'rowsPath')
+    assert.match(nested.message, /Nested fields are checked when the dashboard is refreshed/)
+    const bare = problemsFor({ params: { month: 'yesterday', extra: 'no' }, valueField: 'missing_measure' }, [
+        { ...bindingSource, columns: [] }
+    ])
+    assert.deepEqual(
+        bare.map((problem) => problem.code),
+        ['unknown_param', 'param_type', 'source_needs_retest']
+    )
+    assert.match(bare.at(-1).message, /Re-test this source/)
+    const missing = problemsFor({}, [])
+    assert.equal(missing[0].code, 'source_missing')
+    assert.match(missing[0].message, /tested source/)
+})
+test('one definition reports every problem on every card', () => {
+    const messy = bindingCard({
+        params: { region: 'East', limit_n: '0', extra: true },
+        valueField: 'region',
+        labelField: 'missing_label',
+        columns: ['ghost']
+    })
+    const second = bindingCard({
+        id: 'card-2',
+        title: 'Second card',
+        kind: 'metric',
+        params: { month: 'yesterday' },
+        labelField: ''
+    })
+    assert.deepEqual(bindingCodes([messy, second]), [
+        'card-1:params.extra:unknown_param',
+        'card-1:params.month:missing_param',
+        'card-1:params.region:param_not_allowed',
+        'card-1:params.limit_n:param_range',
+        'card-1:valueField:value_field_type',
+        'card-1:labelField:label_field_missing',
+        'card-1:columns.ghost:column_missing',
+        'card-2:params.month:param_type'
+    ])
+})
+test('a save reports 409 before any field problem', () => {
+    assert.doesNotThrow(() => screenDashboardSave(definition, harness))
+    const current = (patch) => validateDefinition({ ...definition, cards: [{ ...card, ...patch }] })
+    const refused = (value) => {
+        try {
+            screenDashboardSave(value, harness)
+        } catch (error) {
+            return error
+        }
+        assert.fail('expected the save check to refuse')
+    }
+    const fields = refused(
+        validateDefinition({
+            ...definition,
+            cards: [
+                {
+                    ...card,
+                    params: { extra: 'x' },
+                    valueField: 'region',
+                    labelField: 'missing_label',
+                    columns: ['ghost']
+                },
+                { ...card, id: 'card-2', title: 'Second card', params: { month: 'yesterday' } }
+            ]
+        })
+    )
+    assert.equal(fields.status, 422)
+    assert.deepEqual(
+        fields.problems.map((problem) => `${problem.cardId}:${problem.code}`),
+        [
+            'card-1:unknown_param',
+            'card-1:missing_param',
+            'card-1:value_field_type',
+            'card-1:label_field_missing',
+            'card-1:column_missing',
+            'card-2:param_type'
+        ]
+    )
+    const missing = refused(current({ source: 'analyst:0:missing-pin', params: { month: 'yesterday' } }))
+    assert.equal(missing.status, 409)
+    assert.match(missing.message, /no longer available/)
+    assert.equal(missing.problems, undefined)
+    const stale = refused(current({ hash: 'ab'.repeat(32), params: { month: 'yesterday' }, valueField: 'region' }))
+    assert.equal(stale.status, 409)
+    assert.match(stale.message, /tested source changed/)
+    assert.equal(stale.problems, undefined)
+    const fieldProblemFirst = refused(
+        validateDefinition({
+            ...definition,
+            cards: [
+                { ...card, valueField: 'region' },
+                { ...card, id: 'card-2', title: 'Second card', hash: 'cd'.repeat(32) }
+            ]
+        })
+    )
+    assert.equal(fieldProblemFirst.status, 409)
+    assert.match(fieldProblemFirst.message, /tested source changed/)
+    assert.equal(fieldProblemFirst.problems, undefined)
 })
 backendTest('durable team isolation, optimistic saves, overlap leases and last-good snapshots', async (store, ctx) => {
     const saved = await store.save(null, 'team-a', 'owner', definition)

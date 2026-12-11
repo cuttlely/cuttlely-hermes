@@ -18,9 +18,19 @@ export async function saveDashboard(req: Request, workspace: string) {
     const mod = await runtime()
     const definition = mod.validateDefinition(req.body.definition)
     const record = await harnessesService.getHarness(definition.harness, workspace)
-    for (const card of definition.cards) {
-        const { item } = mod.sourceFor(record, card.source)
-        if (item.hash !== card.hash) throw new AppError(409, 'The tested source changed. Select it again.')
+    // A missing or stale source keeps the existing 409 and never reaches the binding check.
+    // Reads, refresh and published snapshots do not call validateBindings, so a dashboard
+    // saved earlier still opens until someone saves it again.
+    try {
+        mod.screenDashboardSave(definition, record)
+    } catch (error) {
+        if (error instanceof mod.DashFlowError) {
+            const dashError = error as { status?: number; message: string; problems?: AppError['problems'] }
+            const appError = new AppError(dashError.status || 409, dashError.message)
+            if (Array.isArray(dashError.problems) && dashError.problems.length) appError.problems = dashError.problems
+            throw appError
+        }
+        throw error
     }
     return await mod.dashStore().save(req.params.id || null, workspace, req.user!.id, definition, req.body.revision)
 }

@@ -10,6 +10,10 @@ The crash-recovery lease fixture uses controlled clocks with real renewal timers
 
 Release documentation covers both fixes and distinguishes Hermes image/source/archive distribution from the shared native npm packages. Publish only the Hermes image and matching tested archive/checksum through this repository's release. The complete team handoff read covered all ten required files in 112 retained contiguous pages before these notes were edited; source reconstruction and observed-output coverage were checked. Historical implementation and release receipts below retain their original scope.
 
+## Dashflows field check
+
+Saving a Dashflows draft checks each card's parameters and display fields against the tested source. `collectParamProblems` in `packages/harness/runtime/pinned-query.mjs` is the shared parameter check. `validateBindings` and `screenDashboardSave` in `packages/harness/dashflows.mjs` report field problems only after every card still names the current tested source. A missing or changed source answers 409 and the draft is not written. A current source with field problems answers 422 and lists every problem. Opening, refreshing and a published snapshot keep the last saved definition until the next save. Synthetic checks are in `packages/harness/dashflows.test.mjs` and `packages/server/src/routes/dashflows/field-check.test.ts`. The guide is [Build a dashboard](../../docs/how-to/dashflows.md#build-a-dashboard). Publication and a live runtime check are separate. [#666](https://github.com/cuttlely/cuttlely/issues/666)
+
 ## PostgreSQL storage coordinator health
 
 If the PostgreSQL storage coordinator loses its session, the public storage status and blocked API requests report `coordinator_connection_lost`. The storage status shows a pause only during an upgrade or rollback. Readiness and liveness return 503 after the session is lost. Restarting Cuttlely reacquires the shared advisory lock and checks the durable storage state before admitting new work.
