@@ -4,6 +4,14 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+-   Box can be connected with user OAuth and used from a tool and a document loader. A flow can search, list, and read files inside the folders it is allowed to use. A read downloads the version it checked and returns that same version. A document loader can ingest those files into an ETL pipeline. A file whose id and version match the previous run is not downloaded again. Each file's pipeline fingerprint is the file id, the version, and the pipeline config, so a splitter or metadata change processes the file again. The run result includes the processed and unchanged counts. An incomplete listing, or a file that cannot be read, skips stale-file cleanup and leaves the existing index untouched. The run result counts processed, unchanged, skipped, failed, and removed files. A skipped file stays in the index. An empty action list allows none, and an empty file-type list skips every file without removing indexed documents. Cancelling a paused or failed Box run clears held fingerprints in that same write. Once a complete scan finishes, stale-file cleanup deletes missing files in batches. A read or a new version checks again that the item is still inside the allowed folders. A version upload sends the etag from that check. A new file is uploaded only when its folder id is one of the configured folder ids. Search, list, read, and ingest still include subfolders. Search continues by offset when Box reports more matches than one page. An upload response that cannot be read, or that does not contain the uploaded file, is kept only when the SHA-1 digest matches. A missing or different digest is a conflict when a file or version is already there, and an uncertain result otherwise. A listing response without an entries array, or with an entry that is missing its type or ancestry, leaves indexed documents in place. Removed file ids are saved after each cleanup batch commits, and a pause during cleanup still reports those removals when the sweep finishes. Web links are not treated as files. Each Box request has a timeout, and a download stops once it passes the size limit. Uploads and new versions stay off until the tool turns them on. [Box](docs/how-to/box.md). [#665](https://github.com/cuttlely/cuttlely/issues/665)
+
+### Fixed
+
+-   Clearing every choice in a multi-select saves an empty list. The evaluation wizard treats that empty list as no selection, so Next and Start Evaluation stay off. A failed fingerprint write while cancelling a paused Box run rolls the status back and leaves the run paused.
+
 ## [1.8.2] - 2026-12-02
 
 ### Fixed

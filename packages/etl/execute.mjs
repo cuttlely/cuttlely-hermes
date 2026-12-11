@@ -9,13 +9,14 @@ import {
     DEFAULT_SETTINGS,
     emptyCounters,
     emptySteps,
+    clearHeldBoxFingerprints,
     finishRunStop,
     getRun,
     MIN_READS_FOR_RATIO,
     updateRun,
     updateRunIf
 } from './runs.mjs'
-import { fault, isCrash } from './faults.mjs'
+import { fault, faultsFor, isCrash } from './faults.mjs'
 import { classifyStoreError, storeErrorStatus } from './store-errors.mjs'
 import { Ledger, summaryOf } from './ledger.mjs'
 import { findServerPath, serverPrefixes, stripServerPaths } from './paths.mjs'
@@ -84,6 +85,12 @@ class RunState {
         this.checkpoint = run.checkpoint
         this.samples = []
         this.ledger = new Ledger(run.counters.ledger)
+        // Held Box loaders and the loaders already planned survive a pause or a process restart.
+        // Removal ids saved after a committed cleanup batch survive too, and are published when the sweep finishes.
+        this.boxHold = new Set(Array.isArray(run.counters?.boxHold) ? run.counters.boxHold : [])
+        this.boxNodes = new Set(Array.isArray(run.counters?.boxNodes) ? run.counters.boxNodes : [])
+        this.boxDone = new Set(Array.isArray(run.counters?.boxDone) ? run.counters.boxDone : [])
+        this.boxKept = new Set(Array.isArray(run.counters?.boxKept) ? run.counters.boxKept : [])
         this.storeRejectedSources = new Set()
         this.rejectEvents = 0
         this.lastPersist = 0
@@ -130,7 +137,8 @@ class RunState {
     summary() {
         return summaryOf(this.ledger, {
             staleKept: this.counters.staleKept || 0,
-            possibleDuplicates: Boolean(this.counters.possibleDuplicates)
+            possibleDuplicates: Boolean(this.counters.possibleDuplicates),
+            ...(this.counters.box ? { box: this.counters.box } : {})
         })
     }
 
@@ -171,6 +179,73 @@ async function markSourceSeen(pipelineId, runId, sourceId) {
         await t.run('UPDATE records SET seen_run = ? WHERE pipeline_id = ? AND source_id = ?', [runId, pipelineId, sourceId])
         await t.run('UPDATE sources SET seen_run = ? WHERE pipeline_id = ? AND source_id = ?', [runId, pipelineId, sourceId])
     })
+}
+
+// A Box file that cannot be read makes the scan incomplete. Every previously indexed file for that
+// loader stays, including one that was missing from this listing, until a later scan finishes.
+function boxTotals(state) {
+    return (state.counters.box ||= { processed: 0, unchanged: 0, skipped: 0, failed: 0, removed: 0, removedIds: [] })
+}
+
+function rememberBoxNode(state, nodeId) {
+    if (state.boxNodes.has(nodeId)) return false
+    state.boxNodes.add(nodeId)
+    state.counters.boxNodes = [...state.boxNodes]
+    return true
+}
+
+function holdBoxNode(state, nodeId) {
+    if (state.boxHold.has(nodeId)) return
+    state.boxHold.add(nodeId)
+    state.counters.boxHold = [...state.boxHold]
+}
+
+function noteBoxDone(state, sourceId) {
+    if (state.boxDone.has(sourceId)) return
+    state.boxDone.add(sourceId)
+    state.counters.boxDone = [...state.boxDone]
+}
+
+function noteBoxKept(state, sourceId) {
+    const kept = (state.boxKept ||= new Set(Array.isArray(state.counters.boxKept) ? state.counters.boxKept : []))
+    if (kept.has(sourceId)) return
+    kept.add(sourceId)
+    state.counters.boxKept = [...kept]
+}
+
+function noteCommittedBoxRemovals(state, rows) {
+    if (!state.boxNodes.size || !rows.length) return
+    const pending = new Set(Array.isArray(state.counters.boxSweptIds) ? state.counters.boxSweptIds : [])
+    let changed = false
+    for (const row of rows) {
+        const sourceId = String(row.source_id || '')
+        for (const nodeId of state.boxNodes) {
+            if (state.boxHold.has(nodeId)) continue
+            const prefix = `${nodeId}:`
+            if (!sourceId.startsWith(prefix)) continue
+            const fileId = sourceId.slice(prefix.length)
+            if (pending.has(fileId)) continue
+            pending.add(fileId)
+            changed = true
+        }
+    }
+    if (changed) state.counters.boxSweptIds = [...pending]
+}
+
+async function keepBoxSources(pipelineId, runId, nodeIds) {
+    const ids = new Set()
+    for (const row of await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ?', [pipelineId])) ids.add(row.source_id)
+    for (const row of await etlStore.all('SELECT DISTINCT source_id FROM records WHERE pipeline_id = ?', [pipelineId]))
+        ids.add(row.source_id)
+    for (const sourceId of ids) {
+        if ([...nodeIds].some((nodeId) => sourceId.startsWith(`${nodeId}:`))) await markSourceSeen(pipelineId, runId, sourceId)
+    }
+}
+
+// A held scan marked every chunk seen, including chunks a successful sibling replaced. Clear those
+// fingerprints so the next finished scan reads the siblings again and drops the older chunks.
+async function rewindHeldBoxFingerprints(pipelineId, state, q = etlStore) {
+    await clearHeldBoxFingerprints(pipelineId, state.counters, q)
 }
 
 const INSERT_RECORD =
@@ -553,7 +628,18 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
             pendingSeed = []
         }
         state.step('load', { status: 'running' })
-        for await (const unit of sourceUnits(source, { ...ctx, pipelineId: pipeline.id, workspaceId: pipeline.workspaceId })) {
+        for await (const unit of sourceUnits(source, {
+            ...ctx,
+            pipelineId: pipeline.id,
+            workspaceId: pipeline.workspaceId,
+            noteBoxScan: ({ nodeId, skipped, skippedFileIds }) => {
+                if (rememberBoxNode(state, nodeId)) {
+                    const box = boxTotals(state)
+                    box.skipped += Number(skipped) || 0
+                }
+                for (const fileId of skippedFileIds || []) noteBoxKept(state, `${nodeId}:${fileId}`)
+            }
+        })) {
             if (control.stopRequested) return
             let resumeAt = null
             if (checkpoint && si === checkpoint.sourceIndex) {
@@ -574,9 +660,14 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
             }
             let chunks = 0
             let bytes = 0
+            let boxFileOutcome = ''
             try {
                 for await (const doc of unit.docs(resumeAt || {})) {
                     if (control.stopRequested) return
+                    if (typeof doc.boxOutcome === 'string' && doc.boxOutcome) {
+                        boxFileOutcome = doc.boxOutcome
+                        continue
+                    }
                     const ordinal = doc.ordinal || 1
                     if (resumeAt && ordinal <= resumeAt.ordinal) continue
                     const docBytes = Math.max(0, (doc.next || 0) - (doc.offset || 0))
@@ -729,6 +820,7 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
                 if (error?.fatal || isCrash(error)) throw error
                 // A unit that cannot be read keeps its old chunks: mark them seen so the sweep does not delete them.
                 await markSourceSeen(pipeline.id, run.id, unit.sourceId)
+                if (source.nodeName === 'box') holdBoxNode(state, source.nodeId)
                 state.counters.unitsFailed += 1
                 state.counters.errors += 1
                 state.counters.firstDocumentError ||= {
@@ -740,28 +832,38 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
                 yield { ...done, kind: 'failed', bytes: Math.max(0, (unit.bytes || 0) - bytes) }
                 continue
             }
+            if (boxFileOutcome) {
+                yield { ...done, kind: 'boxFile', boxOutcome: boxFileOutcome, sourceId: unit.sourceId, bytes: 0 }
+                continue
+            }
             const rest = resumeAt ? 0 : Math.max(0, (unit.bytes || 0) - bytes)
             yield { ...done, kind: 'unitEnd', sourceId: unit.sourceId, fingerprint: unit.fingerprint, chunks, bytes: rest }
         }
     }
 }
 
-async function sweep({ pipeline, run, store, state, control, settings }) {
+async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
     state.checkpoint = { phase: 'sweep' }
     state.step('sweep', { status: 'running' })
     await state.persist(true)
-    const select = 'SELECT chunk_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
+    const sweepAction = fault(ctx, 'sweep')
+    if (sweepAction === 'pause' || sweepAction === 'cancel') control.stopRequested = sweepAction
+    const select = 'SELECT chunk_id, source_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
     for (;;) {
         if (control.stopRequested) return false
-        const ids = (await etlStore.all(select, [pipeline.id, run.id, SWEEP_BATCH])).map((row) => row.chunk_id)
-        if (!ids.length) break
+        const rows = await etlStore.all(select, [pipeline.id, run.id, SWEEP_BATCH])
+        if (!rows.length) break
+        const ids = rows.map((row) => row.chunk_id)
         await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
         await etlStore.tx(async (t) => {
             await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
         })
+        noteCommittedBoxRemovals(state, rows)
         state.counters.deleted += ids.length
         state.step('sweep', { deleted: state.counters.deleted })
-        await state.persist()
+        await state.persist(true)
+        const batchStop = fault(ctx, 'sweepBatch')
+        if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop
         await yieldToLoop()
     }
     await etlStore.run('DELETE FROM sources WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?)', [pipeline.id, run.id])
@@ -969,6 +1071,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             await pump({ spec, pipeline, run, state, ctx, embedFp, control, embedder, store, settings })
             if (control.stopRequested) {
                 const status = control.stopRequested === 'cancel' ? 'cancelled' : 'paused'
+                if (status === 'cancelled') await rewindHeldBoxFingerprints(pipeline.id, state)
                 await state.persist(true)
                 await updateRun(run.id, { status, ...(status === 'cancelled' ? { finishedAt: new Date().toISOString() } : {}) })
                 await state.event(
@@ -1007,12 +1110,28 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             throw new EtlError('store_count_unverified', unverifiedText(counted.unverified))
         }
         if (counted.warning) await state.event('warn', 'store', counted.warning)
-        const finished = await sweep({ pipeline, run, store, state, control, settings })
+        if (state.boxHold.size) {
+            await keepBoxSources(pipeline.id, run.id, state.boxHold)
+            await rewindHeldBoxFingerprints(pipeline.id, state)
+        }
+        if (state.boxKept?.size) {
+            for (const sourceId of state.boxKept) await markSourceSeen(pipeline.id, run.id, sourceId)
+        }
+        // File ids are recorded after each deletion batch commits. They stay off the published
+        // counts until the sweep finishes, so a batch that has not committed is not reported.
+        const finished = await sweep({ pipeline, run, store, state, control, settings, ctx })
         if (!finished) {
             const status = control.stopRequested === 'cancel' ? 'cancelled' : 'paused'
+            if (status === 'cancelled') await rewindHeldBoxFingerprints(pipeline.id, state)
             await state.persist(true)
             await updateRun(run.id, { status })
             return await getRun(run.id)
+        }
+        if (state.boxNodes.size) {
+            const removedIds = Array.isArray(state.counters.boxSweptIds) ? [...state.counters.boxSweptIds] : []
+            const box = boxTotals(state)
+            box.removed = removedIds.length
+            box.removedIds = removedIds
         }
         fingerprint.storeCount = counted.verifyNext ? STORE_COUNT_VERIFY : STORE_COUNT_MARK
         await setServedVersion(pipeline.id, run.version, JSON.stringify(fingerprint))
@@ -1039,6 +1158,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
         // A simulated kill (etl:check) leaves the run as a real one would: running, with its last checkpoint.
         if (isCrash(error)) throw error
         if (control.stopRequested && error?.code === 'aborted') {
+            if (control.stopRequested === 'cancel') await rewindHeldBoxFingerprints(pipeline.id, state)
             await state.persist(true)
             await updateRun(run.id, { status: control.stopRequested === 'cancel' ? 'cancelled' : 'paused' })
         } else await fail(error)
@@ -1055,6 +1175,16 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
     let fatal = null
     const newBatch = () => ({ chunks: [], markers: [], records: [], position: null, bytes: 0 })
     const ledger = state.ledger
+    const boxSources = new Set(spec.sources.map((source, index) => (source.nodeName === 'box' ? index : -1)).filter((index) => index >= 0))
+    const countBoxUnit = (marker) => {
+        if (!boxSources.has(marker.position?.sourceIndex)) return
+        const box = boxTotals(state)
+        if (marker.kind === 'unitEnd') box.processed += 1
+        else if (marker.kind === 'skipped') box.unchanged += 1
+        else if (marker.kind === 'failed') box.failed += 1
+        else if (marker.kind === 'boxFile' && marker.boxOutcome === 'skipped') box.skipped += 1
+        else if (marker.kind === 'boxFile' && marker.boxOutcome === 'failed') box.failed += 1
+    }
 
     // Applies one record's ledger entry. A chunk-bearing record is written unless the store rejected one of its chunks.
     const applyRecord = async (record) => {
@@ -1116,16 +1246,30 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
                     // A unit with a store-rejected record keeps its previous fingerprint, so the next run re-reads it,
                     // and keeps its old records, so the previous version of the rejected record keeps serving (E17).
                     if (state.storeRejectedSources.has(marker.sourceId)) await markSourceSeen(pipeline.id, run.id, marker.sourceId)
-                    else await saveSource(pipeline.id, run.id, marker)
+                    else {
+                        await saveSource(pipeline.id, run.id, marker)
+                        const source = spec.sources[marker.position?.sourceIndex]
+                        if (source?.nodeName === 'box' && marker.sourceId) noteBoxDone(state, marker.sourceId)
+                    }
                     state.counters.unitsDone += 1
                 } else if (marker.kind === 'skipped') {
                     state.counters.unitsDone += 1
                     state.counters.unitsSkipped += 1
+                } else if (marker.kind === 'boxFile') {
+                    state.counters.unitsDone += 1
+                    if (marker.boxOutcome === 'skipped' && marker.sourceId) {
+                        noteBoxKept(state, marker.sourceId)
+                        await markSourceSeen(pipeline.id, run.id, marker.sourceId)
+                    }
                 } else if (marker.kind === 'failed' || marker.kind === 'ignored') state.counters.unitsDone += 1
+                countBoxUnit(marker)
             }
             if (batch.position) state.checkpoint = batch.position
             state.counters.bytesRead += batch.bytes
             state.counters.batches += 1
+            if (faultsFor(ctx)?.batchCommitted) await state.persist(true)
+            const batchAction = fault(ctx, 'batchCommitted', batch)
+            if (batchAction === 'pause' || batchAction === 'cancel') control.stopRequested = batchAction
             try {
                 ledger.assertBalanced(`batch ${batch.seq + 1}`)
             } catch (error) {
@@ -1312,6 +1456,16 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
                     `Stopped after ${state.counters.errors} document errors (limit ${settings.maxErrors}).${cause}`
                 )
                 break
+            }
+            const unitSettled = item.type !== 'chunk' && (item.kind === 'unitEnd' || item.kind === 'skipped' || item.kind === 'failed')
+            if (unitSettled && faultsFor(ctx)?.afterUnit) {
+                await dispatch(batch)
+                batch = newBatch()
+                await Promise.all(inflight)
+                await commitReady()
+                const action = fault(ctx, 'afterUnit', item)
+                if (action === 'pause' || action === 'cancel') control.stopRequested = action
+                if (control.stopRequested || fatal) break
             }
             if (batch.chunks.length >= settings.batchSize || batch.markers.length >= flushLimit) {
                 await dispatch(batch)

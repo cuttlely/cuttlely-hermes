@@ -1,3 +1,9 @@
+## Box connector
+
+-   [Box](../../docs/how-to/box.md) is the builder guide. The loader is `packages/components/nodes/documentloaders/Box/Box.ts`. Listing, search, read, and optional uploads are `packages/components/src/box/`.
+-   `packages/components/src/box/box.test.ts` and `packages/node-pack-tools-mcp/nodes/tools/Box/Box.tools.test.ts` use a fake client. Search coverage includes two pages of matches with no listing marker.
+-   `packages/etl/check/box-counts.mjs` runs count pipelines through `packages/etl/check.mjs`, including a pause after a committed cleanup batch. `scripts/box-nested-etl.test.mjs` runs a pipeline whose **Include subfolders** listing pages a child folder.
+
 ## Admin time limits and caps
 
 -   `docs/how-to/server-settings.md#time-limits-and-caps` lists the editable and fixed fields; `docs/reference/startup-options.md` is generated from `settings/startupOptions.ts`.

@@ -311,6 +311,14 @@ Chunk rows can be written ahead of the saved record checkpoint. Seeding duplicat
 
 A rejection diagnostic staged only with a batch can disappear when the error limit aborts that batch. Retain a bounded first cause separately and include it in the failure without committing rejected work or changing the threshold.
 
+## Box listings and ETL counts
+
+**Include subfolders** calls the existing `ingestBox` walk. It pages each folder, skips a folder it has already seen, stops at the file and page caps, and checks ancestors against the allowed folders. A listing that stops early leaves the indexed collection in place. Do not add a second walk. Yield Box files in `compareSegments` order.
+
+A new-file upload accepts only a folder id configured on the card. Search, list, read, and ingest still include subfolders. A version upload sends `If-Match` with the etag from the check before the write. Search pages with `offset` and `total_count`. The next offset is emitted only when the page has entries and `offset + entries.length` is still below `total_count`. Folder listing still uses `next_marker`.
+
+Removed file ids are written to the run after each cleanup batch commits, and published when the sweep finishes. A pause before a batch commits does not report files that are still indexed. A pause after a committed batch keeps those ids for the resumed run.
+
 ## Pause and cancel skip the pipeline lock
 
 Pause and cancel do not take the pipeline lock. A resume that reads the run and later writes `queued` can overwrite a cancel that committed in between. Do the eligibility read, the checks, the `queued` write and the resume event inside one store transaction, and start `pump()` only after it commits.
