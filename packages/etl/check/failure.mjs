@@ -378,7 +378,9 @@ import { api, check, root, WS } from './lib.mjs'
         )
     }
 
-    // 65: not verified. No count API, the default namespace, or a namespace shared by two pipelines; none fails.
+    // 65: a namespace that cannot be counted on its own.
+    // A store with no per-id lookup records not verified and still finishes.
+    // A store that can look ids up does so on a default or shared namespace, and a missing recorded id fails the run.
     {
         const file = path.join(root, 'e9a-unverified.csv')
         csv(file, ledger().slice(0, 4))
@@ -399,17 +401,42 @@ import { api, check, root, WS } from './lib.mjs'
         await api.recordVersion({ workspaceId: WS, id: 'e9a-shared-a', name: 'E9a shared a', flowData: pineFlow(file, 'e9a-shared') })
         await api.recordVersion({ workspaceId: WS, id: 'e9a-shared-b', name: 'E9a shared b', flowData: pineFlow(file, 'e9a-shared') })
         const sharedRun = await run('e9a-shared-a', 'incremental')
+        const before = served('e9a-shared-a')
+        const gone = [...shared.fake.rows.keys()][0]
+        await shared.fake.deleteMany([gone])
+        const sharedGap = await run('e9a-shared-a', 'incremental')
+        const blind = countable('e9a-blind')
+        delete blind.fake.fetch
+        api.configureRunner({ contextFor: () => ({ embeddingsDouble: embedder, storeClients: { pinecone: blind.fake } }) })
+        await api.recordVersion({ workspaceId: WS, id: 'e9a-blind-a', name: 'E9a blind a', flowData: pineFlow(file, 'e9a-blind') })
+        await api.recordVersion({ workspaceId: WS, id: 'e9a-blind-b', name: 'E9a blind b', flowData: pineFlow(file, 'e9a-blind') })
+        const blindRun = await run('e9a-blind-a', 'incremental')
         const notVerified = (detail) => detail.status === 'succeeded' && detail.counters.storeCount?.status === 'not verified'
+        const lookedUp = (detail) =>
+            detail.status === 'succeeded' &&
+            detail.counters.storeCount?.status === 'verified' &&
+            detail.counters.storeCount.by === 'fetch' &&
+            detail.counters.storeCount.missing === 0
         check(
-            'E9a 65: no count API, a default namespace and a shared namespace record not verified and do not fail',
-            notVerified(noCount) && notVerified(defaultNs) && notVerified(sharedRun) && /shared/.test(sharedRun.counters.storeCount.reason),
-            JSON.stringify([
-                noCount.counters.storeCount,
-                defaultNs.counters.storeCount,
-                sharedRun.counters.storeCount,
-                noCount.error,
-                defaultNs.error
-            ])
+            'E9a 65: a store that can look ids up checks a default or shared namespace, and a store that cannot records not verified and still finishes',
+            notVerified(noCount) &&
+                lookedUp(defaultNs) &&
+                /default namespace/.test(defaultNs.counters.storeCount.reason) &&
+                lookedUp(sharedRun) &&
+                /shared/.test(sharedRun.counters.storeCount.reason) &&
+                sharedGap.status === 'failed' &&
+                /store_count_mismatch/.test(sharedGap.error || '') &&
+                /recorded chunk ids are missing/.test(sharedGap.error || '') &&
+                served('e9a-shared-a').served_version === before.served_version &&
+                notVerified(blindRun),
+            JSON.stringify({
+                noCount: noCount.counters.storeCount,
+                defaultNs: defaultNs.counters.storeCount,
+                sharedRun: sharedRun.counters.storeCount,
+                sharedGap: [sharedGap.status, sharedGap.error],
+                blind: blindRun.counters.storeCount,
+                errors: [noCount.error, defaultNs.error, blindRun.error]
+            })
         )
     }
 

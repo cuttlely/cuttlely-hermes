@@ -38,7 +38,7 @@ function httpResponse(body: string) {
     }
 }
 
-async function load(selectedFiles: string) {
+async function load(selectedFiles: string | string[]) {
     const urls: string[] = []
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = new URL(String(input))
@@ -79,6 +79,13 @@ describe('numeric Box file selection', () => {
 
     it('loads one numeric file id and does not scan the folder', async () => {
         const { urls, docs } = await load('123456789')
+        expect(urls.some((path) => path.includes('/folders/'))).toBe(false)
+        expect(urls).toEqual(expect.arrayContaining(['/2.0/files/123456789', '/2.0/files/123456789/content']))
+        expect(docs.map((doc: { metadata: { boxFileId: string } }) => doc.metadata.boxFileId)).toEqual(['123456789'])
+    })
+
+    it('loads a raw numeric string array and does not scan the folder', async () => {
+        const { urls, docs } = await load(['123456789'])
         expect(urls.some((path) => path.includes('/folders/'))).toBe(false)
         expect(urls).toEqual(expect.arrayContaining(['/2.0/files/123456789', '/2.0/files/123456789/content']))
         expect(docs.map((doc: { metadata: { boxFileId: string } }) => doc.metadata.boxFileId)).toEqual(['123456789'])

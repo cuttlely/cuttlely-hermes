@@ -506,6 +506,10 @@ async function verdictForPendingDeletes(pipeline, store, state, pending, count, 
 // - When the store cannot look ids up, the aggregate count is the check. A match is recorded as
 //   verified by count, and that count does not prove every recorded vector is present. A higher
 //   count is store_count_excess with the same limit.
+// - A shared namespace, the default namespace, or a store with no count API is not proved by a count.
+//   When that store can look ids up and the ledger has recorded ids, those ids are looked up anyway.
+//   Any missing recorded id, or a lookup that fails, fails the run. When it cannot look ids up, the
+//   run records not verified and continues.
 // - count short: fetch-by-id decides. 0 missing: store_count_lagging, a warning. Ids missing (or more than
 //   COUNT_FETCH_CAP records, so no per-id answer): store_count_mismatch, the sources are flagged and the run
 //   fails. Fetch failing twice: store_count_unverified, the run fails and nothing is marked synced.
@@ -520,16 +524,41 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
     else if (!scope.key) reason = scope.reason
     else if (await sharesScope(pipeline.id, scope.key)) reason = 'the namespace is shared with another pipeline'
     if (reason) {
-        // A store with no per-id lookup cannot prove a saved batch. Resume still finishes the cleanup,
-        // which is what those adapters did before the checkpoint existed. A store that can look ids up
-        // must do so before the sweep continues.
-        if (!pending.length || typeof store.missing !== 'function') {
-            state.counters.storeCount = { status: 'not verified', reason }
-            return { verified: false }
+        // A count is not available for this namespace. A store that can look ids up still has to,
+        // including when no cleanup batch is waiting: one missing recorded id fails the run.
+        // A store with no per-id lookup cannot prove a saved batch, so resume still finishes that cleanup.
+        const canLookup = typeof store.missing === 'function'
+        const records = canLookup ? await recordCount(pipeline.id) : 0
+        if (canLookup && (pending.length || records > 0)) {
+            const fetched = await findMissing(pipeline.id, store, state)
+            const count = { store: null, records, polls: 0 }
+            if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, count, fetched)
+            if (fetched.error) {
+                state.counters.storeCount = {
+                    status: 'unverified',
+                    ...count,
+                    reason: `the fetch call failed twice (${storeError(fetched.error)})`
+                }
+                return { verified: false, unverified: { store: null, records, error: fetched.error } }
+            }
+            const missing = fetched.value
+            if (!Array.isArray(missing) || missing.length > 0) {
+                const flagged = await flagMissing(pipeline.id, store, Array.isArray(missing) ? missing : null)
+                state.counters.storeCount = { status: 'mismatch', ...count, reason, sourceIds: flagged.sourceIds }
+                return { verified: true, mismatch: { store: null, records, ...flagged } }
+            }
+            state.counters.storeCount = {
+                status: 'verified',
+                by: 'fetch',
+                ...count,
+                missing: 0,
+                reason,
+                note: 'this namespace cannot be counted on its own, so recorded ids were looked up'
+            }
+            return { verified: true }
         }
-        const records = await recordCount(pipeline.id)
-        const fetched = await findMissing(pipeline.id, store, state)
-        return verdictForPendingDeletes(pipeline, store, state, pending, { store: null, records, polls: 0 }, fetched)
+        state.counters.storeCount = { status: 'not verified', reason }
+        return { verified: false }
     }
     const settle = ctx.storeCountSettle || {}
     const windowMs = settle.windowMs ?? COUNT_SETTLE_MS
@@ -1294,6 +1323,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
 
         // The count check runs before the sweep, so a run that fails it deletes nothing. A resumed
         // sweep runs it too. Only the stale batch saved before its vector delete may be missing.
+        // A shared, default, or uncountable namespace still looks ids up when the store can.
         // A store with no per-id lookup still continues: that answer is not available, and the
         // checkpoint may have been saved before any vector was deleted.
         const counted = await checkStoreCount({ pipeline, spec, store, state, ctx })
