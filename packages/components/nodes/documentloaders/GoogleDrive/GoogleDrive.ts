@@ -277,7 +277,8 @@ class GoogleDrive_DocumentLoaders implements INode {
     async init(nodeData: INodeData, _: string, options: ICommonObject): Promise<any> {
         const selectedFiles = nodeData.inputs?.selectedFiles as string
         const folderId = nodeData.inputs?.folderId as string
-        const fileTypes = nodeData.inputs?.fileTypes as string[]
+        // A cleared multi-select saves the string "[]". Parse it before treating the value as a type list.
+        const fileTypes = convertMultiOptionsToStringArray(nodeData.inputs?.fileTypes)
         const includeSubfolders = nodeData.inputs?.includeSubfolders as boolean
         const includeSharedDrives = nodeData.inputs?.includeSharedDrives as boolean
         const maxFiles = (nodeData.inputs?.maxFiles as number) || 50
