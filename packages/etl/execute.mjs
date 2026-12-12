@@ -499,7 +499,13 @@ async function verdictForPendingDeletes(pipeline, store, state, pending, count, 
 // evidence of a shortfall that cannot be cleared fails the run. A resumed sweep accepts a shortfall only
 // when fetch-by-id shows it is limited to the batch saved before that vector delete.
 // A store with no per-id lookup cannot prove a saved batch, so resume still finishes that cleanup.
-// - count matches: verified. Count above the records: store_count_excess, a warning (orphans are E9b).
+// - When the store can look ids up, a matching or high count is not proof. Fetch-by-id decides.
+//   0 missing and the count at or above the records: verified. Count above the records plus parked
+//   stale ids: store_count_excess, a warning (orphans are E9b). Any current recorded id missing, or a
+//   lookup that fails: the run fails.
+// - When the store cannot look ids up, the aggregate count is the check. A match is recorded as
+//   verified by count, and that count does not prove every recorded vector is present. A higher
+//   count is store_count_excess with the same limit.
 // - count short: fetch-by-id decides. 0 missing: store_count_lagging, a warning. Ids missing (or more than
 //   COUNT_FETCH_CAP records, so no per-id answer): store_count_mismatch, the sources are flagged and the run
 //   fails. Fetch failing twice: store_count_unverified, the run fails and nothing is marked synced.
@@ -575,19 +581,25 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             warning: `store_unverified: ${failed} and ${fetchWhy}, so there is no evidence either way about the ${records} recorded vectors. The run is served, and the next run verifies the store at its start.`
         }
     }
-    // A saved stale batch can already be gone. An extra vector can fill that gap and also hide a
-    // missing vector from this run, so the aggregate count is not evidence. Look up each id.
-    if (!pending.length && actual >= records && actual <= records + stale) {
-        state.counters.storeCount = { status: 'verified', ...count }
+    // A matching or high count is not proof that every recorded vector is present. One missing
+    // current vector and one extra vector can still match. A store that can look ids up must do so.
+    // A store that cannot look ids up is checked by the aggregate count only.
+    if (!pending.length && typeof store.missing !== 'function' && actual >= records && actual <= records + stale) {
+        state.counters.storeCount = {
+            status: 'verified',
+            by: 'count',
+            ...count,
+            note: 'this store cannot look up ids, so a matching count does not prove every recorded vector is present'
+        }
         return { verified: true }
     }
-    if (!pending.length && actual > records + stale) {
-        state.counters.storeCount = { status: 'excess', ...count }
+    if (!pending.length && typeof store.missing !== 'function' && actual > records + stale) {
+        state.counters.storeCount = { status: 'excess', by: 'count', ...count }
         return {
             verified: true,
             warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
                 actual - records - stale
-            } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
+            } extra vectors are not ETL's (orphans or another writer). This store cannot look up ids, so the count does not prove every recorded vector is present. The run is served.`
         }
     }
     const fetched = await findMissing(pipeline.id, store, state)
@@ -629,6 +641,19 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
         state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
         return { verified: true, mismatch: { store: actual, records, ...flagged } }
+    }
+    if (Array.isArray(missing) && missing.length === 0 && actual >= records) {
+        if (actual > records + stale) {
+            state.counters.storeCount = { status: 'excess', by: 'fetch', ...count, missing: 0 }
+            return {
+                verified: true,
+                warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
+                    actual - records - stale
+                } extra vectors are not ETL's (orphans or another writer). Fetch-by-id finds every recorded chunk id, so the run is served.`
+            }
+        }
+        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, missing: 0 }
+        return { verified: true }
     }
     if (missing && missing.length === 0) {
         state.counters.storeCount = { status: 'lagging', ...count, missing: 0 }

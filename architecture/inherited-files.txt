@@ -269,6 +269,7 @@ packages/components/nodes/documentloaders/Airtable/Airtable.ts
 packages/components/nodes/documentloaders/Airtable/airtable.svg
 packages/components/nodes/documentloaders/ApifyWebsiteContentCrawler/ApifyWebsiteContentCrawler.ts
 packages/components/nodes/documentloaders/ApifyWebsiteContentCrawler/apify-symbol-transparent.svg
+packages/components/nodes/documentloaders/Box/Box.numericSelection.test.ts
 packages/components/nodes/documentloaders/Box/Box.ts
 packages/components/nodes/documentloaders/Box/box.svg
 packages/components/nodes/documentloaders/BraveSearchAPI/BraveSearchAPI.ts

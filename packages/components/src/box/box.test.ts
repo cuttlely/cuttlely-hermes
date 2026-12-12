@@ -747,6 +747,11 @@ describe('Box writes', () => {
         expect(selectedActions([])).toEqual([])
         expect(selectedActions('[]')).toEqual([])
         expect(selectedActions(undefined)).toBeUndefined()
+        expect(selectedActions('123456789')).toEqual(['123456789'])
+        expect(selectedActions('["123456789"]')).toEqual(['123456789'])
+        expect(selectedActions('[123456789,987654321]')).toEqual(['123456789', '987654321'])
+        expect(selectedActions('123456789,987654321')).toEqual(['123456789', '987654321'])
+        expect(selectedActions('123456789\n987654321')).toEqual(['123456789', '987654321'])
     })
 
     test('an explicit empty file type list skips every file and keeps indexed files', async () => {

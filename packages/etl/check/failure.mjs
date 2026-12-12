@@ -434,6 +434,26 @@ import { api, check, root, WS } from './lib.mjs'
         )
     }
 
+    // A missing recorded vector plus one extra vector keeps the aggregate count equal to the ledger.
+    {
+        const { t, id } = await setup('masked-count')
+        const before = served(id)
+        const gone = [...t.fake.rows.keys()][0]
+        await t.fake.deleteMany([gone])
+        t.fake.rows.set('orphan-mask', { text: 'foreign', vector: [1, 0, 0], metadata: { text: 'foreign' } })
+        const masked = await run(id, 'incremental')
+        check(
+            'a matching store count does not hide a missing recorded vector when ids can be looked up',
+            t.fake.rows.size === ROWS &&
+                masked.status === 'failed' &&
+                /store_count_mismatch/.test(masked.error || '') &&
+                /1 recorded chunk ids are missing/.test(masked.error || '') &&
+                served(id).served_version === before.served_version &&
+                served(id).updated_at === before.updated_at,
+            JSON.stringify({ rows: t.fake.rows.size, status: masked.status, error: masked.error, storeCount: masked.counters?.storeCount })
+        )
+    }
+
     // 79-81: the fail-closed count check (spec 7.11 v1.3.1; numbered 79-81 because 67-78 are E16/E17).
     // 79: store_count_lagging. The count lags past the settle window while fetch-by-id confirms 0 missing.
     {
@@ -496,7 +516,7 @@ import { api, check, root, WS } from './lib.mjs'
         (detail.events || []).some((event) => new RegExp(`store ${what} call failed .* retrying once`).test(event.message))
 
     // 80: the count call and the id fetch are each retried once. A single 429, then a single 5xx, on each: the run
-    // completes. A count that matches never needs the fetch, so a broken fetch does not matter there. A count that
+    // completes. A count that matches still looks ids up, so a fetch that fails twice fails the run. A count that
     // fails twice leaves fetch-by-id to decide. A retried fetch still finds a real gap.
     {
         const { t, id } = await setup('retry-once')
@@ -520,15 +540,15 @@ import { api, check, root, WS } from './lib.mjs'
         await t.fake.deleteMany([...t.fake.rows.keys()].slice(0, 2))
         const realGap = await attempt('fetch', '429', 1)
         check(
-            'E9a 80: count/fetch retried once, a single 429 or 5xx on the count call and on the id fetch is retried and the run completes; a matching count needs no fetch, and a count failing twice leaves fetch-by-id to decide',
+            'E9a 80: count/fetch retried once, a single 429 or 5xx on the count call and on the id fetch is retried and the run completes; a matching count still looks up ids, and a count failing twice leaves fetch-by-id to decide',
             once.every(
                 ({ what, detail }) =>
                     detail.status === 'succeeded' &&
                     retried(detail, what) &&
                     detail.counters.storeCount?.status === (what === 'count' ? 'verified' : 'lagging')
             ) &&
-                fetchDownCountOk.status === 'succeeded' &&
-                fetchDownCountOk.counters.storeCount?.status === 'verified' &&
+                fetchDownCountOk.status === 'failed' &&
+                /store_count_unverified/.test(fetchDownCountOk.error || '') &&
                 countDown.status === 'succeeded' &&
                 countDown.counters.storeCount?.status === 'verified' &&
                 countDown.counters.storeCount.by === 'fetch' &&

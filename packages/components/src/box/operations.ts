@@ -74,16 +74,21 @@ export function parsePreviousVersions(value: unknown): IndexedBoxFile[] {
 export function selectedActions(value: unknown): string[] | undefined {
     if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean)
     if (typeof value !== 'string' || !value.trim()) return undefined
-    try {
-        const parsed = JSON.parse(value) as unknown
-        if (Array.isArray(parsed)) return parsed.map((item) => String(item)).filter(Boolean)
-    } catch {
-        return value
-            .split(',')
-            .map((part) => part.trim())
-            .filter(Boolean)
+    const text = value.trim()
+    // Only a bracketed value is a JSON list. A numeric Box file id is valid JSON
+    // (a number), and must stay the selected id instead of becoming "no selection".
+    if (text.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(text) as unknown
+            if (Array.isArray(parsed)) return parsed.map((item) => String(item)).filter(Boolean)
+        } catch {
+            // Not a JSON list. Read it as a plain id list below.
+        }
     }
-    return undefined
+    return text
+        .split(/[,\n]/)
+        .map((part) => part.trim())
+        .filter(Boolean)
 }
 
 const READ_ACTIONS = ['search', 'listFolder', 'getMetadata', 'readContent']
