@@ -11,6 +11,7 @@ This file records every notable change to Cuttlely. The format follows [Keep a C
 ### Fixed
 
 -   Clearing every choice in a multi-select saves an empty list. The evaluation wizard treats that empty list as no selection, so Next and Start Evaluation stay off. A failed fingerprint write while cancelling a paused Box run rolls the status back and leaves the run paused.
+-   Saving a Dashflows dashboard keeps the creator as the owner and records the person who saved it as the last editor. A scheduled refresh checks the creator's current team access. A manual refresh uses the permission of the person who clicks it. A dashboard saved before this fix keeps the last saver as owner, because the original creator cannot be recovered. [Dashflows](docs/how-to/dashflows.md)
 
 ## [1.8.2] - 2026-12-02
 
