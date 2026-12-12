@@ -7,7 +7,7 @@ import { api, check, root, WS } from './lib.mjs'
 // and every run compares ETL's records with the store's own count. Fake Pinecone with count and fetch-by-id.
 {
     const { createFake, shapeFor } = await import('../store-adapter.mjs')
-    const { stmt } = await import('../db.mjs')
+    const { stmt, db } = await import('../db.mjs')
     const ROWS = 31
     const csv = (file, rows) => fs.writeFileSync(file, `sku,name,notes\n${rows.join('\n')}\n`)
     const ledger = (edit = {}) =>
@@ -488,6 +488,57 @@ import { api, check, root, WS } from './lib.mjs'
             JSON.stringify({
                 quiet: [quiet.status, quiet.counters?.storeCount],
                 pages,
+                gap: [gap.status, gap.error]
+            })
+        )
+    }
+
+    // More than 100,000 recorded chunks, at the real lookup page size. A complete ledger verifies.
+    // One missing id on the last page fails closed and does not treat the ledger as unreadable.
+    {
+        const { t, id } = await setup('over-cap')
+        const sourceId = fingerprintOf(id)[0].source_id
+        const handle = db()
+        const insert = stmt('INSERT INTO records (pipeline_id, chunk_id, source_id, seen_run, doc_key) VALUES (?, ?, ?, NULL, NULL)')
+        const extra = 100001
+        handle.exec('BEGIN IMMEDIATE')
+        try {
+            for (let i = 0; i < extra; i += 1) insert.run(id, `c${String(i).padStart(6, '0')}`, sourceId)
+            handle.exec('COMMIT')
+        } catch (error) {
+            handle.exec('ROLLBACK')
+            throw error
+        }
+        const namespace = 'e9a-over-cap'
+        t.fake.describeIndexStats = async () => {
+            t.statsCalls += 1
+            const n = Number(stmt('SELECT COUNT(*) AS n FROM records WHERE pipeline_id = ?').get(id).n)
+            return { namespaces: { [namespace]: { recordCount: n } } }
+        }
+        const presentOf = (skip) => async (ids) => {
+            const records = {}
+            for (const chunkId of ids) if (chunkId !== skip) records[chunkId] = { id: chunkId }
+            return { records, namespace }
+        }
+        t.fake.fetch = presentOf(null)
+        const ledgerCount = Number(stmt('SELECT COUNT(*) AS n FROM records WHERE pipeline_id = ?').get(id).n)
+        const present = await run(id, 'incremental')
+        const before = served(id)
+        t.fake.fetch = presentOf('c100000')
+        const gap = await run(id, 'incremental')
+        check(
+            'a ledger of more than 100000 chunks is checked id by id, and one missing id fails it',
+            ledgerCount > 100000 &&
+                present.status === 'succeeded' &&
+                present.counters.storeCount?.status === 'verified' &&
+                present.counters.storeCount.by === 'fetch' &&
+                gap.status === 'failed' &&
+                /1 recorded chunk ids are missing/.test(gap.error || '') &&
+                !/every source is re-read/.test(gap.error || '') &&
+                served(id).served_version === before.served_version,
+            JSON.stringify({
+                ledgerCount,
+                present: [present.status, present.error, present.counters?.storeCount],
                 gap: [gap.status, gap.error]
             })
         )

@@ -403,13 +403,40 @@ function fetchPageSize(ctx) {
     return COUNT_FETCH_PAGE
 }
 
-// Recorded chunk ids that fetch-by-id does not return, as { value } or { error }. value is null when this
-// store cannot look ids up. Ids are read in bounded pages and each page is looked up on its own, so a large
-// ledger is still checked and only the missing ids are kept.
-async function findMissing(pipelineId, store, state, pageSize = COUNT_FETCH_PAGE) {
+// Names this many flagged sources in the mismatch message. The rest are still flagged in the ledger.
+const SOURCE_LIST_CAP = 32
+
+// Drop one page of missing chunk ids from the ledger and the store's id map. `ids` is only that page.
+async function flagMissingPage(pipelineId, store, ids, report) {
+    if (!ids.length) return
+    const rows = await etlStore.all(
+        `SELECT DISTINCT source_id FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`,
+        [pipelineId, ...ids]
+    )
+    await etlStore.tx(async (t) => {
+        await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipelineId, ...ids])
+        for (const row of rows)
+            await t.run('UPDATE sources SET fingerprint = NULL WHERE pipeline_id = ? AND source_id = ?', [pipelineId, row.source_id])
+    })
+    if (typeof store.forget === 'function') await store.forget(ids)
+    for (const row of rows) {
+        if (report.listed.includes(row.source_id)) continue
+        if (report.listed.length < SOURCE_LIST_CAP) report.listed.push(row.source_id)
+    }
+}
+
+// Recorded chunk ids that fetch-by-id does not return. value is null when this store cannot look ids up.
+// Ids are read one page at a time. Missing ids from that page are flagged before the next page is read,
+// so a large gap is not held as one array. `missing` is the count, including ids covered by a saved
+// cleanup batch. `unexpected` is the count that was flagged. A lookup that fails after a page was flagged
+// still returns that count so the run fails closed without restoring those fingerprints.
+async function findMissing(pipelineId, store, state, pageSize = COUNT_FETCH_PAGE, pending = []) {
     if (typeof store.missing !== 'function') return { value: null }
     const size = Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, COUNT_FETCH_PAGE) : COUNT_FETCH_PAGE
-    const missing = []
+    const allowed = new Set(pending)
+    const report = { listed: [] }
+    let missing = 0
+    let unexpected = 0
     let after = ''
     for (;;) {
         const rows = await etlStore.all('SELECT chunk_id FROM records WHERE pipeline_id = ? AND chunk_id > ? ORDER BY chunk_id LIMIT ?', [
@@ -417,14 +444,27 @@ async function findMissing(pipelineId, store, state, pageSize = COUNT_FETCH_PAGE
             after,
             size
         ])
-        if (!rows.length) return { value: missing }
+        if (!rows.length) break
         const ids = rows.map((row) => row.chunk_id)
         const answer = await storeCall(state, 'fetch', () => store.missing(ids))
-        if (answer.error || !Array.isArray(answer.value)) return answer.error ? answer : { value: null }
-        for (const id of answer.value) missing.push(id)
-        if (rows.length < size) return { value: missing }
+        if (answer.error || !Array.isArray(answer.value)) {
+            if (unexpected > 0) return { value: { missing, unexpected, sourceIds: [...report.listed].sort(), incomplete: true } }
+            return answer.error ? answer : { value: null }
+        }
+        const fresh = []
+        for (const id of answer.value) {
+            missing += 1
+            if (allowed.has(id)) continue
+            fresh.push(id)
+        }
+        if (fresh.length) {
+            await flagMissingPage(pipelineId, store, fresh, report)
+            unexpected += fresh.length
+        }
+        if (rows.length < size) break
         after = ids[ids.length - 1]
     }
+    return { value: { missing, unexpected, sourceIds: [...report.listed].sort() } }
 }
 
 // Sources whose vectors are missing from the store: drop the missing chunk ids from records (and the
@@ -473,24 +513,9 @@ function pendingSweepDeletes(state) {
     return [...new Set(batch.filter((id) => typeof id === 'string' && id))]
 }
 
-// True when every missing chunk id belongs to that saved batch. An empty list is not a shortfall.
-// A missing id from this run, or any shortfall with no saved batch, is not covered.
-function pendingDeleteCovers(missing, pending) {
-    if (!pending.length || !Array.isArray(missing) || !missing.length || missing.length > pending.length) return false
-    const allowed = new Set(pending)
-    return missing.every((id) => allowed.has(id))
-}
-
-// Missing ids that are not part of the saved stale batch. With no saved batch, every missing id is unexpected.
-function unexpectedMissing(missing, pending) {
-    if (!Array.isArray(missing) || !pending.length) return missing
-    const allowed = new Set(pending)
-    return missing.filter((id) => !allowed.has(id))
-}
-
 // A resumed sweep with a saved stale batch needs a per-id answer when the store can look ids up.
 // A missing list that is only that batch is enough. No lookup, or a lookup that fails, is fatal.
-async function verdictForPendingDeletes(pipeline, store, state, pending, count, fetched) {
+async function verdictForPendingDeletes(pipeline, store, state, _pending, count, fetched) {
     if (fetched.error) {
         state.counters.storeCount = {
             status: 'unverified',
@@ -499,19 +524,21 @@ async function verdictForPendingDeletes(pipeline, store, state, pending, count, 
         }
         return { verified: false, unverified: { store: count.store ?? null, records: count.records, error: fetched.error } }
     }
-    const missing = fetched.value
-    if (!Array.isArray(missing)) {
+    const info = fetched.value
+    if (!info || typeof info.missing !== 'number') {
         const flagged = await flagMissing(pipeline.id, store, null)
         state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
         return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
     }
-    if (missing.length === 0 || pendingDeleteCovers(missing, pending)) {
-        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, pendingDelete: missing.length }
+    if (info.unexpected === 0) {
+        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, pendingDelete: info.missing }
         return { verified: true }
     }
-    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
-    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
-    return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
+    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: info.sourceIds }
+    return {
+        verified: true,
+        mismatch: { store: count.store ?? null, records: count.records, missing: info.unexpected, sourceIds: info.sourceIds }
+    }
 }
 
 // Compares the pipeline's records with the store's own count for the pipeline's namespace. Runs before the
@@ -552,7 +579,7 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         const canLookup = typeof store.missing === 'function'
         const records = canLookup ? await recordCount(pipeline.id) : 0
         if (canLookup && (pending.length || records > 0)) {
-            const fetched = await findMissing(pipeline.id, store, state, pageSize)
+            const fetched = await findMissing(pipeline.id, store, state, pageSize, pending)
             const count = { store: null, records, polls: 0 }
             if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, count, fetched)
             if (fetched.error) {
@@ -563,9 +590,9 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
                 }
                 return { verified: false, unverified: { store: null, records, error: fetched.error } }
             }
-            const missing = fetched.value
-            if (!Array.isArray(missing) || missing.length > 0) {
-                const flagged = await flagMissing(pipeline.id, store, Array.isArray(missing) ? missing : null)
+            const info = fetched.value
+            if (!info || info.unexpected > 0) {
+                const flagged = info ? { missing: info.unexpected, sourceIds: info.sourceIds } : await flagMissing(pipeline.id, store, null)
                 state.counters.storeCount = { status: 'mismatch', ...count, reason, sourceIds: flagged.sourceIds }
                 return { verified: true, mismatch: { store: null, records, ...flagged } }
             }
@@ -611,16 +638,18 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
     const count = { store: actual, records, polls, ...(stale ? { staleKept: stale } : {}) }
     if (countError) {
         const failed = `the count call failed twice (${storeError(countError)})`
-        const fetched = await findMissing(pipeline.id, store, state, pageSize)
+        const fetched = await findMissing(pipeline.id, store, state, pageSize, pending)
         if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, { ...count, countError: failed }, fetched)
-        if (fetched.value?.length === 0) {
+        if (fetched.value && fetched.value.missing === 0) {
             state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, countError: failed }
             return { verified: true }
         }
-        if (fetched.value?.length) {
-            const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(fetched.value, pending))
-            state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
-            return { verified: true, mismatch: { store: null, records, ...flagged } }
+        if (fetched.value && fetched.value.unexpected > 0) {
+            state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: fetched.value.sourceIds }
+            return {
+                verified: true,
+                mismatch: { store: null, records, missing: fetched.value.unexpected, sourceIds: fetched.value.sourceIds }
+            }
         }
         const fetchWhy = fetched.error
             ? `the fetch call failed twice (${storeError(fetched.error)})`
@@ -653,7 +682,7 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             } extra vectors are not ETL's (orphans or another writer). This store cannot look up ids, so the count does not prove every recorded vector is present. The run is served.`
         }
     }
-    const fetched = await findMissing(pipeline.id, store, state, pageSize)
+    const fetched = await findMissing(pipeline.id, store, state, pageSize, pending)
     if (fetched.error) {
         state.counters.storeCount = {
             status: 'unverified',
@@ -662,38 +691,33 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         }
         return { verified: false, unverified: { store: actual, records, error: fetched.error } }
     }
-    const missing = fetched.value
-    if (pending.length) {
-        if (!Array.isArray(missing)) {
-            const flagged = await flagMissing(pipeline.id, store, null)
-            state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
-            return { verified: true, mismatch: { store: actual, records, ...flagged } }
-        }
-        if (pendingDeleteCovers(missing, pending) || missing.length === 0) {
-            if (actual > records + stale) {
-                state.counters.storeCount = { status: 'excess', ...count, pendingDelete: missing.length }
-                return {
-                    verified: true,
-                    warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
-                        actual - records - stale
-                    } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
-                }
-            }
-            if (missing.length === 0 && actual < records) {
-                state.counters.storeCount = { status: 'lagging', ...count, missing: 0, pendingDelete: 0 }
-                return {
-                    verified: true,
-                    warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
-                }
-            }
-            state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
-            return { verified: true }
-        }
-        const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
+    const info = fetched.value
+    if (!info || typeof info.missing !== 'number') {
+        const flagged = await flagMissing(pipeline.id, store, null)
         state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
         return { verified: true, mismatch: { store: actual, records, ...flagged } }
     }
-    if (Array.isArray(missing) && missing.length === 0 && actual >= records) {
+    if (pending.length && info.unexpected === 0) {
+        if (actual > records + stale) {
+            state.counters.storeCount = { status: 'excess', ...count, pendingDelete: info.missing }
+            return {
+                verified: true,
+                warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
+                    actual - records - stale
+                } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
+            }
+        }
+        if (info.missing === 0 && actual < records) {
+            state.counters.storeCount = { status: 'lagging', ...count, missing: 0, pendingDelete: 0 }
+            return {
+                verified: true,
+                warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
+            }
+        }
+        state.counters.storeCount = { status: 'verified', ...count, pendingDelete: info.missing }
+        return { verified: true }
+    }
+    if (!pending.length && info.missing === 0 && actual >= records) {
         if (actual > records + stale) {
             state.counters.storeCount = { status: 'excess', by: 'fetch', ...count, missing: 0 }
             return {
@@ -706,20 +730,18 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, missing: 0 }
         return { verified: true }
     }
-    if (missing && missing.length === 0) {
+    if (info.missing === 0) {
         state.counters.storeCount = { status: 'lagging', ...count, missing: 0 }
         return {
             verified: true,
             warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
         }
     }
-    if (pendingDeleteCovers(missing, pending)) {
-        state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
-        return { verified: true }
+    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: info.sourceIds }
+    return {
+        verified: true,
+        mismatch: { store: actual, records, missing: info.unexpected, sourceIds: info.sourceIds }
     }
-    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
-    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
-    return { verified: true, mismatch: { store: actual, records, ...flagged } }
 }
 
 function mismatchText({ store, records, missing, sourceIds }) {
