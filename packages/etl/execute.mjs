@@ -9,13 +9,14 @@ import {
     DEFAULT_SETTINGS,
     emptyCounters,
     emptySteps,
+    clearHeldBoxFingerprints,
     finishRunStop,
     getRun,
     MIN_READS_FOR_RATIO,
     updateRun,
     updateRunIf
 } from './runs.mjs'
-import { fault, isCrash } from './faults.mjs'
+import { CrashSignal, fault, faultsFor, isCrash } from './faults.mjs'
 import { classifyStoreError, storeErrorStatus } from './store-errors.mjs'
 import { Ledger, summaryOf } from './ledger.mjs'
 import { findServerPath, serverPrefixes, stripServerPaths } from './paths.mjs'
@@ -84,6 +85,12 @@ class RunState {
         this.checkpoint = run.checkpoint
         this.samples = []
         this.ledger = new Ledger(run.counters.ledger)
+        // Held Box loaders and the loaders already planned survive a pause or a process restart.
+        // Removal ids saved after a committed cleanup batch survive too, and are published when the sweep finishes.
+        this.boxHold = new Set(Array.isArray(run.counters?.boxHold) ? run.counters.boxHold : [])
+        this.boxNodes = new Set(Array.isArray(run.counters?.boxNodes) ? run.counters.boxNodes : [])
+        this.boxDone = new Set(Array.isArray(run.counters?.boxDone) ? run.counters.boxDone : [])
+        this.boxKept = new Set(Array.isArray(run.counters?.boxKept) ? run.counters.boxKept : [])
         this.storeRejectedSources = new Set()
         this.rejectEvents = 0
         this.lastPersist = 0
@@ -130,7 +137,8 @@ class RunState {
     summary() {
         return summaryOf(this.ledger, {
             staleKept: this.counters.staleKept || 0,
-            possibleDuplicates: Boolean(this.counters.possibleDuplicates)
+            possibleDuplicates: Boolean(this.counters.possibleDuplicates),
+            ...(this.counters.box ? { box: this.counters.box } : {})
         })
     }
 
@@ -171,6 +179,75 @@ async function markSourceSeen(pipelineId, runId, sourceId) {
         await t.run('UPDATE records SET seen_run = ? WHERE pipeline_id = ? AND source_id = ?', [runId, pipelineId, sourceId])
         await t.run('UPDATE sources SET seen_run = ? WHERE pipeline_id = ? AND source_id = ?', [runId, pipelineId, sourceId])
     })
+}
+
+// A Box file that cannot be read makes the scan incomplete. Every previously indexed file for that
+// loader stays, including one that was missing from this listing, until a later scan finishes.
+function boxTotals(state) {
+    return (state.counters.box ||= { processed: 0, unchanged: 0, skipped: 0, failed: 0, removed: 0, removedIds: [] })
+}
+
+function rememberBoxNode(state, nodeId) {
+    if (state.boxNodes.has(nodeId)) return false
+    state.boxNodes.add(nodeId)
+    state.counters.boxNodes = [...state.boxNodes]
+    return true
+}
+
+function holdBoxNode(state, nodeId) {
+    if (state.boxHold.has(nodeId)) return
+    state.boxHold.add(nodeId)
+    state.counters.boxHold = [...state.boxHold]
+}
+
+function noteBoxDone(state, sourceId) {
+    if (state.boxDone.has(sourceId)) return
+    state.boxDone.add(sourceId)
+    state.counters.boxDone = [...state.boxDone]
+}
+
+function noteBoxKept(state, sourceId) {
+    const kept = (state.boxKept ||= new Set(Array.isArray(state.counters.boxKept) ? state.counters.boxKept : []))
+    if (kept.has(sourceId)) return
+    kept.add(sourceId)
+    state.counters.boxKept = [...kept]
+}
+
+function noteCommittedBoxRemovals(state, rows, seenSources) {
+    if (!state.boxNodes.size || !rows.length) return
+    const pending = new Set(Array.isArray(state.counters.boxPendingRemoved) ? state.counters.boxPendingRemoved : [])
+    let changed = false
+    for (const row of rows) {
+        const sourceId = String(row.source_id || '')
+        // A file completed or kept in this scan can still lose older chunks. That is not a removal.
+        if (state.boxDone.has(sourceId) || state.boxKept.has(sourceId) || seenSources.has(sourceId)) continue
+        for (const nodeId of state.boxNodes) {
+            if (state.boxHold.has(nodeId)) continue
+            const prefix = `${nodeId}:`
+            if (!sourceId.startsWith(prefix)) continue
+            const fileId = sourceId.slice(prefix.length)
+            if (pending.has(fileId)) continue
+            pending.add(fileId)
+            changed = true
+        }
+    }
+    if (changed) state.counters.boxPendingRemoved = [...pending]
+}
+
+async function keepBoxSources(pipelineId, runId, nodeIds) {
+    const ids = new Set()
+    for (const row of await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ?', [pipelineId])) ids.add(row.source_id)
+    for (const row of await etlStore.all('SELECT DISTINCT source_id FROM records WHERE pipeline_id = ?', [pipelineId]))
+        ids.add(row.source_id)
+    for (const sourceId of ids) {
+        if ([...nodeIds].some((nodeId) => sourceId.startsWith(`${nodeId}:`))) await markSourceSeen(pipelineId, runId, sourceId)
+    }
+}
+
+// A held scan marked every chunk seen, including chunks a successful sibling replaced. Clear those
+// fingerprints so the next finished scan reads the siblings again and drops the older chunks.
+async function rewindHeldBoxFingerprints(pipelineId, state, q = etlStore) {
+    await clearHeldBoxFingerprints(pipelineId, state.counters, q)
 }
 
 const INSERT_RECORD =
@@ -363,11 +440,76 @@ async function flagMissing(pipelineId, store, missing) {
     return { missing: missing ? missing.length : null, sourceIds: [...sourceIds].sort() }
 }
 
+// Chunk ids saved on the checkpoint immediately before a sweep batch deletes its vectors. Cleared in the
+// same transaction as the ledger delete. A resumed sweep may already be missing exactly these ids.
+function pendingSweepDeletes(state) {
+    if (state.checkpoint?.phase === 'sweep' && Array.isArray(state.checkpoint.pendingDeleteIds)) {
+        const saved = [...new Set(state.checkpoint.pendingDeleteIds.filter((id) => typeof id === 'string' && id))]
+        if (saved.length) return saved
+    }
+    const batch = state.counters.sweepBatch?.ids
+    if (!Array.isArray(batch)) return []
+    return [...new Set(batch.filter((id) => typeof id === 'string' && id))]
+}
+
+// True when every missing chunk id belongs to that saved batch. An empty list is not a shortfall.
+// A missing id from this run, or any shortfall with no saved batch, is not covered.
+function pendingDeleteCovers(missing, pending) {
+    if (!pending.length || !Array.isArray(missing) || !missing.length || missing.length > pending.length) return false
+    const allowed = new Set(pending)
+    return missing.every((id) => allowed.has(id))
+}
+
+// Missing ids that are not part of the saved stale batch. With no saved batch, every missing id is unexpected.
+function unexpectedMissing(missing, pending) {
+    if (!Array.isArray(missing) || !pending.length) return missing
+    const allowed = new Set(pending)
+    return missing.filter((id) => !allowed.has(id))
+}
+
+// A resumed sweep with a saved stale batch needs a per-id answer when the store can look ids up.
+// A missing list that is only that batch is enough. No lookup, or a lookup that fails, is fatal.
+async function verdictForPendingDeletes(pipeline, store, state, pending, count, fetched) {
+    if (fetched.error) {
+        state.counters.storeCount = {
+            status: 'unverified',
+            ...count,
+            reason: `the fetch call failed twice (${storeError(fetched.error)})`
+        }
+        return { verified: false, unverified: { store: count.store ?? null, records: count.records, error: fetched.error } }
+    }
+    const missing = fetched.value
+    if (!Array.isArray(missing)) {
+        const flagged = await flagMissing(pipeline.id, store, null)
+        state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+        return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
+    }
+    if (missing.length === 0 || pendingDeleteCovers(missing, pending)) {
+        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, pendingDelete: missing.length }
+        return { verified: true }
+    }
+    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
+    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+    return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
+}
+
 // Compares the pipeline's records with the store's own count for the pipeline's namespace. Runs before the
 // sweep, so nothing is deleted until the store is verified. Polls while the counts differ, up to the settle
 // window. Stale ids parked by a failed delete may or may not still be there. Fail closed:
-// evidence of a shortfall that cannot be cleared fails the run.
-// - count matches: verified. Count above the records: store_count_excess, a warning (orphans are E9b).
+// evidence of a shortfall that cannot be cleared fails the run. A resumed sweep accepts a shortfall only
+// when fetch-by-id shows it is limited to the batch saved before that vector delete.
+// A store with no per-id lookup cannot prove a saved batch, so resume still finishes that cleanup.
+// - When the store can look ids up, a matching or high count is not proof. Fetch-by-id decides.
+//   0 missing and the count at or above the records: verified. Count above the records plus parked
+//   stale ids: store_count_excess, a warning (orphans are E9b). Any current recorded id missing, or a
+//   lookup that fails: the run fails.
+// - When the store cannot look ids up, the aggregate count is the check. A match is recorded as
+//   verified by count, and that count does not prove every recorded vector is present. A higher
+//   count is store_count_excess with the same limit.
+// - A shared namespace, the default namespace, or a store with no count API is not proved by a count.
+//   When that store can look ids up and the ledger has recorded ids, those ids are looked up anyway.
+//   Any missing recorded id, or a lookup that fails, fails the run. When it cannot look ids up, the
+//   run records not verified and continues.
 // - count short: fetch-by-id decides. 0 missing: store_count_lagging, a warning. Ids missing (or more than
 //   COUNT_FETCH_CAP records, so no per-id answer): store_count_mismatch, the sources are flagged and the run
 //   fails. Fetch failing twice: store_count_unverified, the run fails and nothing is marked synced.
@@ -375,12 +517,46 @@ async function flagMissing(pipelineId, store, missing) {
 //   completes with store_unverified and the next run verifies at its start (the pre-E9a heal path).
 // Every count or fetch call is retried once first.
 async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
+    const pending = pendingSweepDeletes(state)
     const scope = storeScope(spec.store, pipeline.name)
     let reason = null
     if (!store.canCount || !scope) reason = 'the store has no count API'
     else if (!scope.key) reason = scope.reason
     else if (await sharesScope(pipeline.id, scope.key)) reason = 'the namespace is shared with another pipeline'
     if (reason) {
+        // A count is not available for this namespace. A store that can look ids up still has to,
+        // including when no cleanup batch is waiting: one missing recorded id fails the run.
+        // A store with no per-id lookup cannot prove a saved batch, so resume still finishes that cleanup.
+        const canLookup = typeof store.missing === 'function'
+        const records = canLookup ? await recordCount(pipeline.id) : 0
+        if (canLookup && (pending.length || records > 0)) {
+            const fetched = await findMissing(pipeline.id, store, state)
+            const count = { store: null, records, polls: 0 }
+            if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, count, fetched)
+            if (fetched.error) {
+                state.counters.storeCount = {
+                    status: 'unverified',
+                    ...count,
+                    reason: `the fetch call failed twice (${storeError(fetched.error)})`
+                }
+                return { verified: false, unverified: { store: null, records, error: fetched.error } }
+            }
+            const missing = fetched.value
+            if (!Array.isArray(missing) || missing.length > 0) {
+                const flagged = await flagMissing(pipeline.id, store, Array.isArray(missing) ? missing : null)
+                state.counters.storeCount = { status: 'mismatch', ...count, reason, sourceIds: flagged.sourceIds }
+                return { verified: true, mismatch: { store: null, records, ...flagged } }
+            }
+            state.counters.storeCount = {
+                status: 'verified',
+                by: 'fetch',
+                ...count,
+                missing: 0,
+                reason,
+                note: 'this namespace cannot be counted on its own, so recorded ids were looked up'
+            }
+            return { verified: true }
+        }
         state.counters.storeCount = { status: 'not verified', reason }
         return { verified: false }
     }
@@ -405,19 +581,22 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             break
         }
         actual = Number(answer.value)
-        if ((actual >= records && actual <= records + stale) || now() >= deadline) break
+        // Vectors for the saved batch may already be gone. The count can sit that far below the ledger.
+        const floor = Math.max(0, records - pending.length)
+        if ((actual >= floor && actual <= records + stale) || now() >= deadline) break
         await sleep(pollMs)
     }
     const count = { store: actual, records, polls, ...(stale ? { staleKept: stale } : {}) }
     if (countError) {
         const failed = `the count call failed twice (${storeError(countError)})`
         const fetched = await findMissing(pipeline.id, store, state)
+        if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, { ...count, countError: failed }, fetched)
         if (fetched.value?.length === 0) {
             state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, countError: failed }
             return { verified: true }
         }
         if (fetched.value?.length) {
-            const flagged = await flagMissing(pipeline.id, store, fetched.value)
+            const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(fetched.value, pending))
             state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
             return { verified: true, mismatch: { store: null, records, ...flagged } }
         }
@@ -431,17 +610,25 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             warning: `store_unverified: ${failed} and ${fetchWhy}, so there is no evidence either way about the ${records} recorded vectors. The run is served, and the next run verifies the store at its start.`
         }
     }
-    if (actual >= records && actual <= records + stale) {
-        state.counters.storeCount = { status: 'verified', ...count }
+    // A matching or high count is not proof that every recorded vector is present. One missing
+    // current vector and one extra vector can still match. A store that can look ids up must do so.
+    // A store that cannot look ids up is checked by the aggregate count only.
+    if (!pending.length && typeof store.missing !== 'function' && actual >= records && actual <= records + stale) {
+        state.counters.storeCount = {
+            status: 'verified',
+            by: 'count',
+            ...count,
+            note: 'this store cannot look up ids, so a matching count does not prove every recorded vector is present'
+        }
         return { verified: true }
     }
-    if (actual > records + stale) {
-        state.counters.storeCount = { status: 'excess', ...count }
+    if (!pending.length && typeof store.missing !== 'function' && actual > records + stale) {
+        state.counters.storeCount = { status: 'excess', by: 'count', ...count }
         return {
             verified: true,
             warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
                 actual - records - stale
-            } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
+            } extra vectors are not ETL's (orphans or another writer). This store cannot look up ids, so the count does not prove every recorded vector is present. The run is served.`
         }
     }
     const fetched = await findMissing(pipeline.id, store, state)
@@ -454,6 +641,49 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         return { verified: false, unverified: { store: actual, records, error: fetched.error } }
     }
     const missing = fetched.value
+    if (pending.length) {
+        if (!Array.isArray(missing)) {
+            const flagged = await flagMissing(pipeline.id, store, null)
+            state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+            return { verified: true, mismatch: { store: actual, records, ...flagged } }
+        }
+        if (pendingDeleteCovers(missing, pending) || missing.length === 0) {
+            if (actual > records + stale) {
+                state.counters.storeCount = { status: 'excess', ...count, pendingDelete: missing.length }
+                return {
+                    verified: true,
+                    warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
+                        actual - records - stale
+                    } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
+                }
+            }
+            if (missing.length === 0 && actual < records) {
+                state.counters.storeCount = { status: 'lagging', ...count, missing: 0, pendingDelete: 0 }
+                return {
+                    verified: true,
+                    warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
+                }
+            }
+            state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
+            return { verified: true }
+        }
+        const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
+        state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+        return { verified: true, mismatch: { store: actual, records, ...flagged } }
+    }
+    if (Array.isArray(missing) && missing.length === 0 && actual >= records) {
+        if (actual > records + stale) {
+            state.counters.storeCount = { status: 'excess', by: 'fetch', ...count, missing: 0 }
+            return {
+                verified: true,
+                warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
+                    actual - records - stale
+                } extra vectors are not ETL's (orphans or another writer). Fetch-by-id finds every recorded chunk id, so the run is served.`
+            }
+        }
+        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, missing: 0 }
+        return { verified: true }
+    }
     if (missing && missing.length === 0) {
         state.counters.storeCount = { status: 'lagging', ...count, missing: 0 }
         return {
@@ -461,7 +691,11 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
         }
     }
-    const flagged = await flagMissing(pipeline.id, store, missing)
+    if (pendingDeleteCovers(missing, pending)) {
+        state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
+        return { verified: true }
+    }
+    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
     state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
     return { verified: true, mismatch: { store: actual, records, ...flagged } }
 }
@@ -477,7 +711,8 @@ function mismatchText({ store, records, missing, sourceIds }) {
 }
 
 function unverifiedText({ store, records, error }) {
-    return `store_count_unverified: the store holds ${store} vectors for this pipeline's namespace but ETL records list ${records}, and fetch-by-id failed twice (${storeError(
+    const held = store == null ? 'the store count could not be read' : `the store holds ${store} vectors for this pipeline's namespace`
+    return `store_count_unverified: ${held} but ETL records list ${records}, and fetch-by-id failed twice (${storeError(
         error
     )}), so the shortfall could not be checked. Previous fingerprints are kept, no stale vectors were deleted, and the served version is unchanged.`
 }
@@ -553,7 +788,18 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
             pendingSeed = []
         }
         state.step('load', { status: 'running' })
-        for await (const unit of sourceUnits(source, { ...ctx, pipelineId: pipeline.id, workspaceId: pipeline.workspaceId })) {
+        for await (const unit of sourceUnits(source, {
+            ...ctx,
+            pipelineId: pipeline.id,
+            workspaceId: pipeline.workspaceId,
+            noteBoxScan: ({ nodeId, skipped, skippedFileIds }) => {
+                if (rememberBoxNode(state, nodeId)) {
+                    const box = boxTotals(state)
+                    box.skipped += Number(skipped) || 0
+                }
+                for (const fileId of skippedFileIds || []) noteBoxKept(state, `${nodeId}:${fileId}`)
+            }
+        })) {
             if (control.stopRequested) return
             let resumeAt = null
             if (checkpoint && si === checkpoint.sourceIndex) {
@@ -574,9 +820,14 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
             }
             let chunks = 0
             let bytes = 0
+            let boxFileOutcome = ''
             try {
                 for await (const doc of unit.docs(resumeAt || {})) {
                     if (control.stopRequested) return
+                    if (typeof doc.boxOutcome === 'string' && doc.boxOutcome) {
+                        boxFileOutcome = doc.boxOutcome
+                        continue
+                    }
                     const ordinal = doc.ordinal || 1
                     if (resumeAt && ordinal <= resumeAt.ordinal) continue
                     const docBytes = Math.max(0, (doc.next || 0) - (doc.offset || 0))
@@ -729,6 +980,7 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
                 if (error?.fatal || isCrash(error)) throw error
                 // A unit that cannot be read keeps its old chunks: mark them seen so the sweep does not delete them.
                 await markSourceSeen(pipeline.id, run.id, unit.sourceId)
+                if (source.nodeName === 'box') holdBoxNode(state, source.nodeId)
                 state.counters.unitsFailed += 1
                 state.counters.errors += 1
                 state.counters.firstDocumentError ||= {
@@ -740,28 +992,97 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
                 yield { ...done, kind: 'failed', bytes: Math.max(0, (unit.bytes || 0) - bytes) }
                 continue
             }
+            if (boxFileOutcome) {
+                yield { ...done, kind: 'boxFile', boxOutcome: boxFileOutcome, sourceId: unit.sourceId, bytes: 0 }
+                continue
+            }
             const rest = resumeAt ? 0 : Math.max(0, (unit.bytes || 0) - bytes)
             yield { ...done, kind: 'unitEnd', sourceId: unit.sourceId, fingerprint: unit.fingerprint, chunks, bytes: rest }
         }
     }
 }
 
-async function sweep({ pipeline, run, store, state, control, settings }) {
-    state.checkpoint = { phase: 'sweep' }
+function sweepBatchRows(rows) {
+    return rows.map((row) => ({ chunk_id: row.chunk_id, source_id: String(row.source_id || '') }))
+}
+
+// The vector delete is idempotent. The saved batch is the exact set to replay if the process stops
+// after that delete and before the ledger commit.
+async function commitSweepLedger({ pipeline, run, state, rows, seenSources }) {
+    const ids = rows.map((row) => row.chunk_id)
+    const deletedBefore = state.counters.deleted
+    const sweepBefore = state.steps.sweep ? { ...state.steps.sweep } : undefined
+    const pendingBefore = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : undefined
+    const batchBefore = state.counters.sweepBatch
+    const checkpointBefore = state.checkpoint
+    try {
+        await etlStore.tx(async (t) => {
+            if (ids.length) {
+                await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
+            }
+            state.counters.deleted += ids.length
+            state.step('sweep', { deleted: state.counters.deleted })
+            noteCommittedBoxRemovals(state, rows, seenSources)
+            delete state.counters.sweepBatch
+            state.checkpoint = { phase: 'sweep' }
+            await state.persist(true, t)
+        })
+    } catch (error) {
+        state.counters.deleted = deletedBefore
+        if (sweepBefore) state.steps.sweep = sweepBefore
+        else delete state.steps.sweep
+        if (pendingBefore) state.counters.boxPendingRemoved = pendingBefore
+        else delete state.counters.boxPendingRemoved
+        if (batchBefore) state.counters.sweepBatch = batchBefore
+        else delete state.counters.sweepBatch
+        state.checkpoint = checkpointBefore
+        throw error
+    }
+}
+
+async function finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources }) {
+    const batch = state.counters.sweepBatch
+    const ids = Array.isArray(batch?.ids) ? batch.ids : []
+    const rows = Array.isArray(batch?.rows) ? batch.rows : []
+    if (!ids.length) return false
+    await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
+    await commitSweepLedger({ pipeline, run, state, rows, seenSources })
+    return true
+}
+
+async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
+    const carried = pendingSweepDeletes(state)
+    state.checkpoint = carried.length ? { phase: 'sweep', pendingDeleteIds: carried } : { phase: 'sweep' }
     state.step('sweep', { status: 'running' })
     await state.persist(true)
-    const select = 'SELECT chunk_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
+    const sweepAction = fault(ctx, 'sweep')
+    if (sweepAction === 'pause' || sweepAction === 'cancel') control.stopRequested = sweepAction
+    const seenSources = new Set(
+        (await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ? AND seen_run = ?', [pipeline.id, run.id])).map((row) =>
+            String(row.source_id || '')
+        )
+    )
+    const select = 'SELECT chunk_id, source_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
     for (;;) {
         if (control.stopRequested) return false
-        const ids = (await etlStore.all(select, [pipeline.id, run.id, SWEEP_BATCH])).map((row) => row.chunk_id)
-        if (!ids.length) break
+        if (await finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources })) {
+            fault(ctx, 'sweepDeleteCommitted')
+            continue
+        }
+        const rows = await etlStore.all(select, [pipeline.id, run.id, SWEEP_BATCH])
+        if (!rows.length) break
+        const ids = rows.map((row) => row.chunk_id)
+        state.counters.sweepBatch = { ids, rows: sweepBatchRows(rows) }
+        state.checkpoint = { phase: 'sweep', pendingDeleteIds: ids }
+        await state.persist(true)
+        const beforeDelete = fault(ctx, 'sweepBeforeDelete')
+        if (beforeDelete === 'crash') throw new CrashSignal('sweepBeforeDelete')
         await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
-        await etlStore.tx(async (t) => {
-            await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
-        })
-        state.counters.deleted += ids.length
-        state.step('sweep', { deleted: state.counters.deleted })
-        await state.persist()
+        fault(ctx, 'sweepVectorsDeleted')
+        await commitSweepLedger({ pipeline, run, state, rows: state.counters.sweepBatch.rows, seenSources })
+        fault(ctx, 'sweepDeleteCommitted')
+        const batchStop = fault(ctx, 'sweepBatch')
+        if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop
         await yieldToLoop()
     }
     await etlStore.run('DELETE FROM sources WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?)', [pipeline.id, run.id])
@@ -969,6 +1290,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             await pump({ spec, pipeline, run, state, ctx, embedFp, control, embedder, store, settings })
             if (control.stopRequested) {
                 const status = control.stopRequested === 'cancel' ? 'cancelled' : 'paused'
+                if (status === 'cancelled') await rewindHeldBoxFingerprints(pipeline.id, state)
                 await state.persist(true)
                 await updateRun(run.id, { status, ...(status === 'cancelled' ? { finishedAt: new Date().toISOString() } : {}) })
                 await state.event(
@@ -999,7 +1321,11 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             }
         }
 
-        // The count check runs before the sweep, so a run that fails it deletes nothing.
+        // The count check runs before the sweep, so a run that fails it deletes nothing. A resumed
+        // sweep runs it too. Only the stale batch saved before its vector delete may be missing.
+        // A shared, default, or uncountable namespace still looks ids up when the store can.
+        // A store with no per-id lookup still continues: that answer is not available, and the
+        // checkpoint may have been saved before any vector was deleted.
         const counted = await checkStoreCount({ pipeline, spec, store, state, ctx })
         if (counted.mismatch) throw new EtlError('store_count_mismatch', mismatchText(counted.mismatch))
         if (counted.unverified) {
@@ -1007,12 +1333,28 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             throw new EtlError('store_count_unverified', unverifiedText(counted.unverified))
         }
         if (counted.warning) await state.event('warn', 'store', counted.warning)
-        const finished = await sweep({ pipeline, run, store, state, control, settings })
+        if (state.boxHold.size) {
+            await keepBoxSources(pipeline.id, run.id, state.boxHold)
+            await rewindHeldBoxFingerprints(pipeline.id, state)
+        }
+        if (state.boxKept?.size) {
+            for (const sourceId of state.boxKept) await markSourceSeen(pipeline.id, run.id, sourceId)
+        }
+        // File ids are recorded after each deletion batch commits. They stay off the published
+        // counts until the sweep finishes, so a batch that has not committed is not reported.
+        const finished = await sweep({ pipeline, run, store, state, control, settings, ctx })
         if (!finished) {
             const status = control.stopRequested === 'cancel' ? 'cancelled' : 'paused'
+            if (status === 'cancelled') await rewindHeldBoxFingerprints(pipeline.id, state)
             await state.persist(true)
             await updateRun(run.id, { status })
             return await getRun(run.id)
+        }
+        if (state.boxNodes.size) {
+            const removedIds = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : []
+            const box = boxTotals(state)
+            box.removed = removedIds.length
+            box.removedIds = removedIds
         }
         fingerprint.storeCount = counted.verifyNext ? STORE_COUNT_VERIFY : STORE_COUNT_MARK
         await setServedVersion(pipeline.id, run.version, JSON.stringify(fingerprint))
@@ -1039,6 +1381,7 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
         // A simulated kill (etl:check) leaves the run as a real one would: running, with its last checkpoint.
         if (isCrash(error)) throw error
         if (control.stopRequested && error?.code === 'aborted') {
+            if (control.stopRequested === 'cancel') await rewindHeldBoxFingerprints(pipeline.id, state)
             await state.persist(true)
             await updateRun(run.id, { status: control.stopRequested === 'cancel' ? 'cancelled' : 'paused' })
         } else await fail(error)
@@ -1055,6 +1398,16 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
     let fatal = null
     const newBatch = () => ({ chunks: [], markers: [], records: [], position: null, bytes: 0 })
     const ledger = state.ledger
+    const boxSources = new Set(spec.sources.map((source, index) => (source.nodeName === 'box' ? index : -1)).filter((index) => index >= 0))
+    const countBoxUnit = (marker) => {
+        if (!boxSources.has(marker.position?.sourceIndex)) return
+        const box = boxTotals(state)
+        if (marker.kind === 'unitEnd') box.processed += 1
+        else if (marker.kind === 'skipped') box.unchanged += 1
+        else if (marker.kind === 'failed') box.failed += 1
+        else if (marker.kind === 'boxFile' && marker.boxOutcome === 'skipped') box.skipped += 1
+        else if (marker.kind === 'boxFile' && marker.boxOutcome === 'failed') box.failed += 1
+    }
 
     // Applies one record's ledger entry. A chunk-bearing record is written unless the store rejected one of its chunks.
     const applyRecord = async (record) => {
@@ -1116,16 +1469,30 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
                     // A unit with a store-rejected record keeps its previous fingerprint, so the next run re-reads it,
                     // and keeps its old records, so the previous version of the rejected record keeps serving (E17).
                     if (state.storeRejectedSources.has(marker.sourceId)) await markSourceSeen(pipeline.id, run.id, marker.sourceId)
-                    else await saveSource(pipeline.id, run.id, marker)
+                    else {
+                        await saveSource(pipeline.id, run.id, marker)
+                        const source = spec.sources[marker.position?.sourceIndex]
+                        if (source?.nodeName === 'box' && marker.sourceId) noteBoxDone(state, marker.sourceId)
+                    }
                     state.counters.unitsDone += 1
                 } else if (marker.kind === 'skipped') {
                     state.counters.unitsDone += 1
                     state.counters.unitsSkipped += 1
+                } else if (marker.kind === 'boxFile') {
+                    state.counters.unitsDone += 1
+                    if (marker.boxOutcome === 'skipped' && marker.sourceId) {
+                        noteBoxKept(state, marker.sourceId)
+                        await markSourceSeen(pipeline.id, run.id, marker.sourceId)
+                    }
                 } else if (marker.kind === 'failed' || marker.kind === 'ignored') state.counters.unitsDone += 1
+                countBoxUnit(marker)
             }
             if (batch.position) state.checkpoint = batch.position
             state.counters.bytesRead += batch.bytes
             state.counters.batches += 1
+            if (faultsFor(ctx)?.batchCommitted) await state.persist(true)
+            const batchAction = fault(ctx, 'batchCommitted', batch)
+            if (batchAction === 'pause' || batchAction === 'cancel') control.stopRequested = batchAction
             try {
                 ledger.assertBalanced(`batch ${batch.seq + 1}`)
             } catch (error) {
@@ -1312,6 +1679,16 @@ async function pump({ spec, pipeline, run, state, ctx, embedFp, control, embedde
                     `Stopped after ${state.counters.errors} document errors (limit ${settings.maxErrors}).${cause}`
                 )
                 break
+            }
+            const unitSettled = item.type !== 'chunk' && (item.kind === 'unitEnd' || item.kind === 'skipped' || item.kind === 'failed')
+            if (unitSettled && faultsFor(ctx)?.afterUnit) {
+                await dispatch(batch)
+                batch = newBatch()
+                await Promise.all(inflight)
+                await commitReady()
+                const action = fault(ctx, 'afterUnit', item)
+                if (action === 'pause' || action === 'cancel') control.stopRequested = action
+                if (control.stopRequested || fatal) break
             }
             if (batch.chunks.length >= settings.batchSize || batch.markers.length >= flushLimit) {
                 await dispatch(batch)

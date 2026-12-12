@@ -378,7 +378,9 @@ import { api, check, root, WS } from './lib.mjs'
         )
     }
 
-    // 65: not verified. No count API, the default namespace, or a namespace shared by two pipelines; none fails.
+    // 65: a namespace that cannot be counted on its own.
+    // A store with no per-id lookup records not verified and still finishes.
+    // A store that can look ids up does so on a default or shared namespace, and a missing recorded id fails the run.
     {
         const file = path.join(root, 'e9a-unverified.csv')
         csv(file, ledger().slice(0, 4))
@@ -399,17 +401,42 @@ import { api, check, root, WS } from './lib.mjs'
         await api.recordVersion({ workspaceId: WS, id: 'e9a-shared-a', name: 'E9a shared a', flowData: pineFlow(file, 'e9a-shared') })
         await api.recordVersion({ workspaceId: WS, id: 'e9a-shared-b', name: 'E9a shared b', flowData: pineFlow(file, 'e9a-shared') })
         const sharedRun = await run('e9a-shared-a', 'incremental')
+        const before = served('e9a-shared-a')
+        const gone = [...shared.fake.rows.keys()][0]
+        await shared.fake.deleteMany([gone])
+        const sharedGap = await run('e9a-shared-a', 'incremental')
+        const blind = countable('e9a-blind')
+        delete blind.fake.fetch
+        api.configureRunner({ contextFor: () => ({ embeddingsDouble: embedder, storeClients: { pinecone: blind.fake } }) })
+        await api.recordVersion({ workspaceId: WS, id: 'e9a-blind-a', name: 'E9a blind a', flowData: pineFlow(file, 'e9a-blind') })
+        await api.recordVersion({ workspaceId: WS, id: 'e9a-blind-b', name: 'E9a blind b', flowData: pineFlow(file, 'e9a-blind') })
+        const blindRun = await run('e9a-blind-a', 'incremental')
         const notVerified = (detail) => detail.status === 'succeeded' && detail.counters.storeCount?.status === 'not verified'
+        const lookedUp = (detail) =>
+            detail.status === 'succeeded' &&
+            detail.counters.storeCount?.status === 'verified' &&
+            detail.counters.storeCount.by === 'fetch' &&
+            detail.counters.storeCount.missing === 0
         check(
-            'E9a 65: no count API, a default namespace and a shared namespace record not verified and do not fail',
-            notVerified(noCount) && notVerified(defaultNs) && notVerified(sharedRun) && /shared/.test(sharedRun.counters.storeCount.reason),
-            JSON.stringify([
-                noCount.counters.storeCount,
-                defaultNs.counters.storeCount,
-                sharedRun.counters.storeCount,
-                noCount.error,
-                defaultNs.error
-            ])
+            'E9a 65: a store that can look ids up checks a default or shared namespace, and a store that cannot records not verified and still finishes',
+            notVerified(noCount) &&
+                lookedUp(defaultNs) &&
+                /default namespace/.test(defaultNs.counters.storeCount.reason) &&
+                lookedUp(sharedRun) &&
+                /shared/.test(sharedRun.counters.storeCount.reason) &&
+                sharedGap.status === 'failed' &&
+                /store_count_mismatch/.test(sharedGap.error || '') &&
+                /recorded chunk ids are missing/.test(sharedGap.error || '') &&
+                served('e9a-shared-a').served_version === before.served_version &&
+                notVerified(blindRun),
+            JSON.stringify({
+                noCount: noCount.counters.storeCount,
+                defaultNs: defaultNs.counters.storeCount,
+                sharedRun: sharedRun.counters.storeCount,
+                sharedGap: [sharedGap.status, sharedGap.error],
+                blind: blindRun.counters.storeCount,
+                errors: [noCount.error, defaultNs.error, blindRun.error]
+            })
         )
     }
 
@@ -431,6 +458,26 @@ import { api, check, root, WS } from './lib.mjs'
                 t.statsCalls > statsBefore &&
                 /^store_count_mismatch: the store holds 29 vectors .* ETL records list 31/.test(edited.error || ''),
             JSON.stringify({ quiet: quiet.status, edited: edited.status, error: edited.error, counters: edited.counters.storeCount })
+        )
+    }
+
+    // A missing recorded vector plus one extra vector keeps the aggregate count equal to the ledger.
+    {
+        const { t, id } = await setup('masked-count')
+        const before = served(id)
+        const gone = [...t.fake.rows.keys()][0]
+        await t.fake.deleteMany([gone])
+        t.fake.rows.set('orphan-mask', { text: 'foreign', vector: [1, 0, 0], metadata: { text: 'foreign' } })
+        const masked = await run(id, 'incremental')
+        check(
+            'a matching store count does not hide a missing recorded vector when ids can be looked up',
+            t.fake.rows.size === ROWS &&
+                masked.status === 'failed' &&
+                /store_count_mismatch/.test(masked.error || '') &&
+                /1 recorded chunk ids are missing/.test(masked.error || '') &&
+                served(id).served_version === before.served_version &&
+                served(id).updated_at === before.updated_at,
+            JSON.stringify({ rows: t.fake.rows.size, status: masked.status, error: masked.error, storeCount: masked.counters?.storeCount })
         )
     }
 
@@ -496,7 +543,7 @@ import { api, check, root, WS } from './lib.mjs'
         (detail.events || []).some((event) => new RegExp(`store ${what} call failed .* retrying once`).test(event.message))
 
     // 80: the count call and the id fetch are each retried once. A single 429, then a single 5xx, on each: the run
-    // completes. A count that matches never needs the fetch, so a broken fetch does not matter there. A count that
+    // completes. A count that matches still looks ids up, so a fetch that fails twice fails the run. A count that
     // fails twice leaves fetch-by-id to decide. A retried fetch still finds a real gap.
     {
         const { t, id } = await setup('retry-once')
@@ -520,15 +567,15 @@ import { api, check, root, WS } from './lib.mjs'
         await t.fake.deleteMany([...t.fake.rows.keys()].slice(0, 2))
         const realGap = await attempt('fetch', '429', 1)
         check(
-            'E9a 80: count/fetch retried once, a single 429 or 5xx on the count call and on the id fetch is retried and the run completes; a matching count needs no fetch, and a count failing twice leaves fetch-by-id to decide',
+            'E9a 80: count/fetch retried once, a single 429 or 5xx on the count call and on the id fetch is retried and the run completes; a matching count still looks up ids, and a count failing twice leaves fetch-by-id to decide',
             once.every(
                 ({ what, detail }) =>
                     detail.status === 'succeeded' &&
                     retried(detail, what) &&
                     detail.counters.storeCount?.status === (what === 'count' ? 'verified' : 'lagging')
             ) &&
-                fetchDownCountOk.status === 'succeeded' &&
-                fetchDownCountOk.counters.storeCount?.status === 'verified' &&
+                fetchDownCountOk.status === 'failed' &&
+                /store_count_unverified/.test(fetchDownCountOk.error || '') &&
                 countDown.status === 'succeeded' &&
                 countDown.counters.storeCount?.status === 'verified' &&
                 countDown.counters.storeCount.by === 'fetch' &&
@@ -679,6 +726,142 @@ import { api, check, root, WS } from './lib.mjs'
                 fingerprintOf(id).every((row) => row.fingerprint) &&
                 found.results.length === 2,
             JSON.stringify({ status: excess.status, error: excess.error, storeCount: excess.counters.storeCount })
+        )
+    }
+
+    // A resumed sweep that already deleted a stale batch must not continue without a per-id answer
+    // when the store can look ids up. A store that cannot look them up still finishes a cleanup
+    // that stopped after the checkpoint was saved and before any vector was deleted.
+    {
+        const { CrashSignal } = await import('../faults.mjs')
+        const { updateRun } = await import('../runs.mjs')
+        const resumePending = async (pipelineId) => {
+            const latest = stmt('SELECT id FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC LIMIT 1').get(pipelineId)
+            await updateRun(latest.id, {
+                status: 'running',
+                error: null,
+                finishedAt: null,
+                checkpoint: { phase: 'sweep', pendingDeleteIds: [records(pipelineId)[0]] }
+            })
+            const started = await api.resumeInterruptedRuns()
+            if (!started.includes(latest.id)) throw new Error(`resume missed ${latest.id}`)
+            let detail = await api.runDetail(latest.id)
+            while (['queued', 'running', 'pausing', 'cancelling'].includes(detail.status)) {
+                await api.waitForIdle()
+                await new Promise((resolve) => setImmediate(resolve))
+                detail = await api.runDetail(latest.id)
+            }
+            return detail
+        }
+        const stopped = (detail) => detail.status === 'failed' && (detail.counters?.deleted || 0) === 0
+        const once = async (pipelineId) => {
+            const started = await api.startRun(pipelineId, { mode: 'incremental', settings })
+            await api.waitForIdle()
+            return api.runDetail(started.id)
+        }
+
+        const file = path.join(root, 'e9a-chroma-resume.csv')
+        const bothRows = ledger().slice(0, 2)
+        csv(file, bothRows)
+        const chroma = createFake(shapeFor('chroma'))
+        let crashBeforeDelete = false
+        api.configureRunner({
+            contextFor: () => ({
+                embeddingsDouble: embedder,
+                storeClients: { chroma },
+                faults: {
+                    sweepBeforeDelete() {
+                        if (crashBeforeDelete) throw new CrashSignal('sweepBeforeDelete')
+                    }
+                }
+            })
+        })
+        const chromaFlow = pineFlow(file, 'x')
+        chromaFlow.nodes[2] = {
+            id: 'vs',
+            data: { name: 'chroma', label: 'Chroma', category: 'Vector Stores', inputs: { collectionName: 'e9a-chroma-resume' } }
+        }
+        await api.recordVersion({ workspaceId: WS, id: 'e9a-chroma-resume', name: 'E9a chroma resume', flowData: chromaFlow })
+        const chromaFirst = await run('e9a-chroma-resume', 'incremental')
+        csv(file, bothRows.slice(0, 1))
+        crashBeforeDelete = true
+        const chromaHeld = await once('e9a-chroma-resume')
+        const chromaPending = chromaHeld.checkpoint?.pendingDeleteIds || []
+        const chromaStillThere = chromaPending.length > 0 && chromaPending.every((chunkId) => chroma.rows.has(chunkId))
+        const chromaRowsAtStop = chroma.rows.size
+        crashBeforeDelete = false
+        const chromaResumedIds = await api.resumeInterruptedRuns()
+        await api.waitForIdle()
+        const chromaDone = await api.runDetail(chromaHeld.id)
+
+        const sharedNs = 'e9a-pending-shared'
+        const sharedStore = countable(sharedNs)
+        api.configureRunner({
+            contextFor: () => ({ embeddingsDouble: embedder, storeClients: { pinecone: sharedStore.fake } })
+        })
+        const sharedFile = path.join(root, 'e9a-pending-shared.csv')
+        csv(sharedFile, ledger().slice(0, 4))
+        await api.recordVersion({
+            workspaceId: WS,
+            id: 'e9a-pending-shared-a',
+            name: 'E9a pending shared a',
+            flowData: pineFlow(sharedFile, sharedNs)
+        })
+        await api.recordVersion({
+            workspaceId: WS,
+            id: 'e9a-pending-shared-b',
+            name: 'E9a pending shared b',
+            flowData: pineFlow(sharedFile, sharedNs)
+        })
+        const sharedFirst = await run('e9a-pending-shared-a', 'incremental')
+        const sharedServed = served('e9a-pending-shared-a').served_version
+        const restoreSharedFetch = failing(sharedStore.fake, 'fetch', '5xx', 2)
+        const sharedHeld = await resumePending('e9a-pending-shared-a')
+        restoreSharedFetch()
+
+        const { t, id } = await setup('pending-both')
+        const bothFirst = await run(id, 'incremental')
+        const bothServed = served(id)
+        const restoreCount = failing(t.fake, 'describeIndexStats', '5xx', 2)
+        const restoreFetch = failing(t.fake, 'fetch', '429', 2)
+        const bothHeld = await resumePending(id)
+        restoreCount()
+        restoreFetch()
+        check(
+            'a Chroma cleanup that stops after the checkpoint is saved and before any delete still removes the stale vector',
+            chromaFirst.status === 'succeeded' &&
+                (chromaFirst.counters?.deleted || 0) === 0 &&
+                chromaHeld.status === 'running' &&
+                chromaStillThere &&
+                chromaRowsAtStop > chromaPending.length &&
+                chromaResumedIds.includes(chromaHeld.id) &&
+                chromaDone.status === 'succeeded' &&
+                chromaPending.every((chunkId) => !chroma.rows.has(chunkId)) &&
+                chroma.rows.size >= 1,
+            JSON.stringify({
+                first: chromaFirst.status,
+                held: [chromaHeld.status, chromaHeld.error, chromaPending],
+                rows: chroma.rows.size,
+                done: [chromaDone.status, chromaDone.error, chromaDone.counters?.deleted]
+            })
+        )
+        check(
+            'a resumed sweep fails closed when a store that can look up ids cannot answer',
+            sharedFirst.status === 'succeeded' &&
+                /shared/.test(sharedFirst.counters.storeCount?.reason || '') &&
+                stopped(sharedHeld) &&
+                /store_count_unverified/.test(sharedHeld.error || '') &&
+                served('e9a-pending-shared-a').served_version === sharedServed &&
+                bothFirst.status === 'succeeded' &&
+                stopped(bothHeld) &&
+                /store_count_unverified: the store count could not be read/.test(bothHeld.error || '') &&
+                /fetch-by-id failed twice/.test(bothHeld.error || '') &&
+                served(id).served_version === bothServed.served_version &&
+                served(id).updated_at === bothServed.updated_at,
+            JSON.stringify({
+                shared: [sharedFirst.status, sharedFirst.counters?.storeCount, sharedHeld.status, sharedHeld.error],
+                both: [bothFirst.status, bothHeld.status, bothHeld.error, bothHeld.counters?.deleted]
+            })
         )
     }
     api.configureRunner({ contextFor: () => ({}) })
