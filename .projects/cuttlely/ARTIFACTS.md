@@ -2,7 +2,7 @@
 
 -   [Box](../../docs/how-to/box.md) is the builder guide. The loader is `packages/components/nodes/documentloaders/Box/Box.ts`. Listing, search, read, and optional uploads are `packages/components/src/box/`.
 -   `packages/components/src/box/box.test.ts` and `packages/node-pack-tools-mcp/nodes/tools/Box/Box.tools.test.ts` use a fake client. Search coverage includes two pages of matches with no listing marker.
--   `packages/etl/check/box-counts.mjs` runs count pipelines through `packages/etl/check.mjs`, including a pause after a committed cleanup batch. `scripts/box-nested-etl.test.mjs` runs a pipeline whose **Include subfolders** listing pages a child folder.
+-   `packages/etl/check/box-counts.mjs` runs count pipelines through `packages/etl/check.mjs`, including a pause after a committed cleanup batch. `packages/etl/check/failure.mjs` covers a Chroma cleanup that stops after `pendingDeleteIds` is saved and before any vector is deleted, and a store that can look ids up still failing closed when that lookup cannot answer. `scripts/box-nested-etl.test.mjs` runs a pipeline whose **Include subfolders** listing pages a child folder, including a stop after the vector delete and before the ledger commit.
 
 ## Admin time limits and caps
 

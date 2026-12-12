@@ -450,6 +450,7 @@ describe('Box nested ETL', () => {
             const held = JSON.parse(JSON.stringify(await api.runDetail(crashed.id)))
             const pending = Array.isArray(held.counters?.boxPendingRemoved) ? held.counters.boxPendingRemoved : []
             const batchIds = Array.isArray(held.counters?.sweepBatch?.ids) ? held.counters.sweepBatch.ids : []
+            const pendingDeleteIds = Array.isArray(held.checkpoint?.pendingDeleteIds) ? held.checkpoint.pendingDeleteIds : []
             const left = (await etlStore.all('SELECT source_id FROM records WHERE pipeline_id = ?', ['box-sweep-gap'])).map(
                 (row) => row.source_id
             )
@@ -458,6 +459,7 @@ describe('Box nested ETL', () => {
                 held.status === 'running' &&
                     held.checkpoint?.phase === 'sweep' &&
                     batchIds.length > 0 &&
+                    pendingDeleteIds.length > 0 &&
                     !pending.includes('nested-1') &&
                     left.includes('box-sweep-gap:nested-1') &&
                     !String(held.error || '').includes('store_count_mismatch'),

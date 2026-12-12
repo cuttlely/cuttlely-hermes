@@ -16,7 +16,7 @@ import {
     updateRun,
     updateRunIf
 } from './runs.mjs'
-import { fault, faultsFor, isCrash } from './faults.mjs'
+import { CrashSignal, fault, faultsFor, isCrash } from './faults.mjs'
 import { classifyStoreError, storeErrorStatus } from './store-errors.mjs'
 import { Ledger, summaryOf } from './ledger.mjs'
 import { findServerPath, serverPrefixes, stripServerPaths } from './paths.mjs'
@@ -440,10 +440,65 @@ async function flagMissing(pipelineId, store, missing) {
     return { missing: missing ? missing.length : null, sourceIds: [...sourceIds].sort() }
 }
 
+// Chunk ids saved on the checkpoint immediately before a sweep batch deletes its vectors. Cleared in the
+// same transaction as the ledger delete. A resumed sweep may already be missing exactly these ids.
+function pendingSweepDeletes(state) {
+    if (state.checkpoint?.phase === 'sweep' && Array.isArray(state.checkpoint.pendingDeleteIds)) {
+        const saved = [...new Set(state.checkpoint.pendingDeleteIds.filter((id) => typeof id === 'string' && id))]
+        if (saved.length) return saved
+    }
+    const batch = state.counters.sweepBatch?.ids
+    if (!Array.isArray(batch)) return []
+    return [...new Set(batch.filter((id) => typeof id === 'string' && id))]
+}
+
+// True when every missing chunk id belongs to that saved batch. An empty list is not a shortfall.
+// A missing id from this run, or any shortfall with no saved batch, is not covered.
+function pendingDeleteCovers(missing, pending) {
+    if (!pending.length || !Array.isArray(missing) || !missing.length || missing.length > pending.length) return false
+    const allowed = new Set(pending)
+    return missing.every((id) => allowed.has(id))
+}
+
+// Missing ids that are not part of the saved stale batch. With no saved batch, every missing id is unexpected.
+function unexpectedMissing(missing, pending) {
+    if (!Array.isArray(missing) || !pending.length) return missing
+    const allowed = new Set(pending)
+    return missing.filter((id) => !allowed.has(id))
+}
+
+// A resumed sweep with a saved stale batch needs a per-id answer when the store can look ids up.
+// A missing list that is only that batch is enough. No lookup, or a lookup that fails, is fatal.
+async function verdictForPendingDeletes(pipeline, store, state, pending, count, fetched) {
+    if (fetched.error) {
+        state.counters.storeCount = {
+            status: 'unverified',
+            ...count,
+            reason: `the fetch call failed twice (${storeError(fetched.error)})`
+        }
+        return { verified: false, unverified: { store: count.store ?? null, records: count.records, error: fetched.error } }
+    }
+    const missing = fetched.value
+    if (!Array.isArray(missing)) {
+        const flagged = await flagMissing(pipeline.id, store, null)
+        state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+        return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
+    }
+    if (missing.length === 0 || pendingDeleteCovers(missing, pending)) {
+        state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, pendingDelete: missing.length }
+        return { verified: true }
+    }
+    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
+    state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+    return { verified: true, mismatch: { store: count.store ?? null, records: count.records, ...flagged } }
+}
+
 // Compares the pipeline's records with the store's own count for the pipeline's namespace. Runs before the
 // sweep, so nothing is deleted until the store is verified. Polls while the counts differ, up to the settle
 // window. Stale ids parked by a failed delete may or may not still be there. Fail closed:
-// evidence of a shortfall that cannot be cleared fails the run.
+// evidence of a shortfall that cannot be cleared fails the run. A resumed sweep accepts a shortfall only
+// when fetch-by-id shows it is limited to the batch saved before that vector delete.
+// A store with no per-id lookup cannot prove a saved batch, so resume still finishes that cleanup.
 // - count matches: verified. Count above the records: store_count_excess, a warning (orphans are E9b).
 // - count short: fetch-by-id decides. 0 missing: store_count_lagging, a warning. Ids missing (or more than
 //   COUNT_FETCH_CAP records, so no per-id answer): store_count_mismatch, the sources are flagged and the run
@@ -452,14 +507,23 @@ async function flagMissing(pipelineId, store, missing) {
 //   completes with store_unverified and the next run verifies at its start (the pre-E9a heal path).
 // Every count or fetch call is retried once first.
 async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
+    const pending = pendingSweepDeletes(state)
     const scope = storeScope(spec.store, pipeline.name)
     let reason = null
     if (!store.canCount || !scope) reason = 'the store has no count API'
     else if (!scope.key) reason = scope.reason
     else if (await sharesScope(pipeline.id, scope.key)) reason = 'the namespace is shared with another pipeline'
     if (reason) {
-        state.counters.storeCount = { status: 'not verified', reason }
-        return { verified: false }
+        // A store with no per-id lookup cannot prove a saved batch. Resume still finishes the cleanup,
+        // which is what those adapters did before the checkpoint existed. A store that can look ids up
+        // must do so before the sweep continues.
+        if (!pending.length || typeof store.missing !== 'function') {
+            state.counters.storeCount = { status: 'not verified', reason }
+            return { verified: false }
+        }
+        const records = await recordCount(pipeline.id)
+        const fetched = await findMissing(pipeline.id, store, state)
+        return verdictForPendingDeletes(pipeline, store, state, pending, { store: null, records, polls: 0 }, fetched)
     }
     const settle = ctx.storeCountSettle || {}
     const windowMs = settle.windowMs ?? COUNT_SETTLE_MS
@@ -482,19 +546,22 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             break
         }
         actual = Number(answer.value)
-        if ((actual >= records && actual <= records + stale) || now() >= deadline) break
+        // Vectors for the saved batch may already be gone. The count can sit that far below the ledger.
+        const floor = Math.max(0, records - pending.length)
+        if ((actual >= floor && actual <= records + stale) || now() >= deadline) break
         await sleep(pollMs)
     }
     const count = { store: actual, records, polls, ...(stale ? { staleKept: stale } : {}) }
     if (countError) {
         const failed = `the count call failed twice (${storeError(countError)})`
         const fetched = await findMissing(pipeline.id, store, state)
+        if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, { ...count, countError: failed }, fetched)
         if (fetched.value?.length === 0) {
             state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, countError: failed }
             return { verified: true }
         }
         if (fetched.value?.length) {
-            const flagged = await flagMissing(pipeline.id, store, fetched.value)
+            const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(fetched.value, pending))
             state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
             return { verified: true, mismatch: { store: null, records, ...flagged } }
         }
@@ -508,11 +575,13 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             warning: `store_unverified: ${failed} and ${fetchWhy}, so there is no evidence either way about the ${records} recorded vectors. The run is served, and the next run verifies the store at its start.`
         }
     }
-    if (actual >= records && actual <= records + stale) {
+    // A saved stale batch can already be gone. An extra vector can fill that gap and also hide a
+    // missing vector from this run, so the aggregate count is not evidence. Look up each id.
+    if (!pending.length && actual >= records && actual <= records + stale) {
         state.counters.storeCount = { status: 'verified', ...count }
         return { verified: true }
     }
-    if (actual > records + stale) {
+    if (!pending.length && actual > records + stale) {
         state.counters.storeCount = { status: 'excess', ...count }
         return {
             verified: true,
@@ -531,6 +600,36 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         return { verified: false, unverified: { store: actual, records, error: fetched.error } }
     }
     const missing = fetched.value
+    if (pending.length) {
+        if (!Array.isArray(missing)) {
+            const flagged = await flagMissing(pipeline.id, store, null)
+            state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+            return { verified: true, mismatch: { store: actual, records, ...flagged } }
+        }
+        if (pendingDeleteCovers(missing, pending) || missing.length === 0) {
+            if (actual > records + stale) {
+                state.counters.storeCount = { status: 'excess', ...count, pendingDelete: missing.length }
+                return {
+                    verified: true,
+                    warning: `store_count_excess: the store holds ${actual} vectors for this pipeline's namespace but ETL records list ${records}; ${
+                        actual - records - stale
+                    } extra vectors are not ETL's (orphans or another writer). Nothing is missing, so the run is served.`
+                }
+            }
+            if (missing.length === 0 && actual < records) {
+                state.counters.storeCount = { status: 'lagging', ...count, missing: 0, pendingDelete: 0 }
+                return {
+                    verified: true,
+                    warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
+                }
+            }
+            state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
+            return { verified: true }
+        }
+        const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
+        state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
+        return { verified: true, mismatch: { store: actual, records, ...flagged } }
+    }
     if (missing && missing.length === 0) {
         state.counters.storeCount = { status: 'lagging', ...count, missing: 0 }
         return {
@@ -538,7 +637,11 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             warning: `store_count_lagging: the store holds ${actual} vectors for this pipeline's namespace by its count but ETL records list ${records}; fetch-by-id finds all ${records} recorded chunk ids after ${polls} polls, so the count is still catching up and the run is served.`
         }
     }
-    const flagged = await flagMissing(pipeline.id, store, missing)
+    if (pendingDeleteCovers(missing, pending)) {
+        state.counters.storeCount = { status: 'verified', ...count, pendingDelete: missing.length }
+        return { verified: true }
+    }
+    const flagged = await flagMissing(pipeline.id, store, unexpectedMissing(missing, pending))
     state.counters.storeCount = { status: 'mismatch', ...count, sourceIds: flagged.sourceIds }
     return { verified: true, mismatch: { store: actual, records, ...flagged } }
 }
@@ -554,7 +657,8 @@ function mismatchText({ store, records, missing, sourceIds }) {
 }
 
 function unverifiedText({ store, records, error }) {
-    return `store_count_unverified: the store holds ${store} vectors for this pipeline's namespace but ETL records list ${records}, and fetch-by-id failed twice (${storeError(
+    const held = store == null ? 'the store count could not be read' : `the store holds ${store} vectors for this pipeline's namespace`
+    return `store_count_unverified: ${held} but ETL records list ${records}, and fetch-by-id failed twice (${storeError(
         error
     )}), so the shortfall could not be checked. Previous fingerprints are kept, no stale vectors were deleted, and the served version is unchanged.`
 }
@@ -856,6 +960,7 @@ async function commitSweepLedger({ pipeline, run, state, rows, seenSources }) {
     const sweepBefore = state.steps.sweep ? { ...state.steps.sweep } : undefined
     const pendingBefore = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : undefined
     const batchBefore = state.counters.sweepBatch
+    const checkpointBefore = state.checkpoint
     try {
         await etlStore.tx(async (t) => {
             if (ids.length) {
@@ -865,6 +970,7 @@ async function commitSweepLedger({ pipeline, run, state, rows, seenSources }) {
             state.step('sweep', { deleted: state.counters.deleted })
             noteCommittedBoxRemovals(state, rows, seenSources)
             delete state.counters.sweepBatch
+            state.checkpoint = { phase: 'sweep' }
             await state.persist(true, t)
         })
     } catch (error) {
@@ -875,6 +981,7 @@ async function commitSweepLedger({ pipeline, run, state, rows, seenSources }) {
         else delete state.counters.boxPendingRemoved
         if (batchBefore) state.counters.sweepBatch = batchBefore
         else delete state.counters.sweepBatch
+        state.checkpoint = checkpointBefore
         throw error
     }
 }
@@ -890,7 +997,8 @@ async function finishSweepBatch({ pipeline, run, store, state, control, settings
 }
 
 async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
-    state.checkpoint = { phase: 'sweep' }
+    const carried = pendingSweepDeletes(state)
+    state.checkpoint = carried.length ? { phase: 'sweep', pendingDeleteIds: carried } : { phase: 'sweep' }
     state.step('sweep', { status: 'running' })
     await state.persist(true)
     const sweepAction = fault(ctx, 'sweep')
@@ -911,7 +1019,10 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
         if (!rows.length) break
         const ids = rows.map((row) => row.chunk_id)
         state.counters.sweepBatch = { ids, rows: sweepBatchRows(rows) }
+        state.checkpoint = { phase: 'sweep', pendingDeleteIds: ids }
         await state.persist(true)
+        const beforeDelete = fault(ctx, 'sweepBeforeDelete')
+        if (beforeDelete === 'crash') throw new CrashSignal('sweepBeforeDelete')
         await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
         fault(ctx, 'sweepVectorsDeleted')
         await commitSweepLedger({ pipeline, run, state, rows: state.counters.sweepBatch.rows, seenSources })
@@ -1156,17 +1267,10 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             }
         }
 
-        // A crash after the vector delete leaves this batch saved and the ledger rows still present.
-        // Finish that batch before the count check, or the missing vectors look like unexpected loss.
-        if (state.counters.sweepBatch?.ids?.length) {
-            const seenSources = new Set(
-                (
-                    await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ? AND seen_run = ?', [pipeline.id, run.id])
-                ).map((row) => String(row.source_id || ''))
-            )
-            await finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources })
-        }
-        // The count check runs before the sweep, so a run that fails it deletes nothing.
+        // The count check runs before the sweep, so a run that fails it deletes nothing. A resumed
+        // sweep runs it too. Only the stale batch saved before its vector delete may be missing.
+        // A store with no per-id lookup still continues: that answer is not available, and the
+        // checkpoint may have been saved before any vector was deleted.
         const counted = await checkStoreCount({ pipeline, spec, store, state, ctx })
         if (counted.mismatch) throw new EtlError('store_count_mismatch', mismatchText(counted.mismatch))
         if (counted.unverified) {
