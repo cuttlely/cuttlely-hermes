@@ -300,6 +300,7 @@ packages/components/nodes/documentloaders/Gitbook/Gitbook.ts
 packages/components/nodes/documentloaders/Gitbook/gitbook.svg
 packages/components/nodes/documentloaders/Github/Github.ts
 packages/components/nodes/documentloaders/Github/github.svg
+packages/components/nodes/documentloaders/GoogleDrive/GoogleDrive.fileTypes.test.ts
 packages/components/nodes/documentloaders/GoogleDrive/GoogleDrive.ts
 packages/components/nodes/documentloaders/GoogleDrive/google-drive.svg
 packages/components/nodes/documentloaders/GoogleSheets/GoogleSheets.ts
