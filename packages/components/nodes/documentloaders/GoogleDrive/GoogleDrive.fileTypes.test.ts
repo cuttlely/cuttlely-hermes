@@ -73,7 +73,9 @@ describe('Google Drive file types', () => {
         )
 
         expect(queries).toEqual(["'folder-1' in parents and trashed = false"])
-        expect(docs).toEqual([expect.objectContaining({ pageContent: 'folder notes', metadata: expect.objectContaining({ fileId: 'file-1' }) })])
+        expect(docs).toEqual([
+            expect.objectContaining({ pageContent: 'folder notes', metadata: expect.objectContaining({ fileId: 'file-1' }) })
+        ])
     })
 
     it('loads a selected file when File Types is cleared to []', async () => {
