@@ -1,9 +1,7 @@
-// A per-file Box reload passes the file id as a plain string. A numeric id must stay selected.
-import { createRequire } from 'node:module'
+// A per-file Box reload passes the file id as a plain string. A numeric id must stay that string.
+// The loader reads it with selectedActions; that parse is covered by the Box loader tests.
 import { check } from './lib.mjs'
 import { sourceUnits } from '../sources.mjs'
-
-const { selectedActions } = createRequire(import.meta.url)('../../components/dist/src/box/index.js')
 
 const seen = []
 const box = {
@@ -20,9 +18,10 @@ const box = {
                 boxSkippedIds: []
             }
         }
-        const ids = selectedActions(selected)
-        if (!ids?.length) return [{ pageContent: 'folder scan', metadata: { boxFileId: 'unrelated' } }]
-        return ids.map((fileId) => ({ pageContent: `file ${fileId}`, metadata: { boxFileId: fileId } }))
+        if (typeof selected !== 'string' || !/^\d+$/.test(selected)) {
+            return [{ pageContent: 'folder scan', metadata: { boxFileId: 'unrelated' } }]
+        }
+        return [{ pageContent: `file ${selected}`, metadata: { boxFileId: selected } }]
     }
 }
 
