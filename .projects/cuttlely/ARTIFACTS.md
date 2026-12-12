@@ -1,3 +1,9 @@
+## Box connector
+
+-   [Box](../../docs/how-to/box.md) is the builder guide. The loader is `packages/components/nodes/documentloaders/Box/Box.ts`. Listing, search, read, and optional uploads are `packages/components/src/box/`.
+-   `packages/components/src/box/box.test.ts` and `packages/node-pack-tools-mcp/nodes/tools/Box/Box.tools.test.ts` use a fake client. Search coverage includes two pages of matches with no listing marker. `packages/components/nodes/documentloaders/Box/Box.numericSelection.test.ts` loads numeric file ids, including a raw string array, and checks that the folder is not listed.
+-   `packages/etl/check/box-counts.mjs` runs count pipelines through `packages/etl/check.mjs`, including a pause after a committed cleanup batch. `packages/etl/check/box-numeric-ids.mjs` reloads a numeric file id as its own unit. `packages/etl/check/failure.mjs` covers a Chroma cleanup that stops after `pendingDeleteIds` is saved and before any vector is deleted, a store that can look ids up still failing closed when that lookup cannot answer, a matching vector count that still hides a missing recorded id when lookup is available, a shared or default namespace that still looks ids up, a ledger larger than one lookup page, and a ledger of more than 100,000 chunks that still verifies when every id is present and fails when one id is missing. `scripts/box-nested-etl.test.mjs` runs a pipeline whose **Include subfolders** listing pages a child folder, including a stop after the vector delete and before the ledger commit.
+
 ## Admin time limits and caps
 
 -   `docs/how-to/server-settings.md#time-limits-and-caps` lists the editable and fixed fields; `docs/reference/startup-options.md` is generated from `settings/startupOptions.ts`.
@@ -304,12 +310,11 @@ Answer table sorting: `packages/chat-widget/src/tables.js` owns the shared row-i
 
 ## Dashflows BETA
 
--   `docs/how-to/dashflows.md`: builder, source contracts, refresh, team publication and operating limits. The Build a dashboard section describes the save-time field check.
+-   `docs/how-to/dashflows.md`: builder, source contracts, refresh, team publication and operating limits. The Build a dashboard section describes the save-time field check. The refresh section records the creator and the last editor.
 -   `packages/harness/runtime/pinned-query.mjs`: `collectParamProblems` shares parameter rules with a compiled pin and a dashboard card. `packages/harness/runtime/pinned-query.test.mjs` covers the pin path.
--   `packages/harness/dashflows.mjs`: `validateBindings` and `screenDashboardSave`. `packages/harness/dashflows.test.mjs` uses synthetic fixtures for a valid card, each field problem, several problems together, and a 409 conflict before 422.
+-   `packages/harness/dashflows.mjs`: `validateBindings` and `screenDashboardSave`, plus typed materialization, SQLite snapshot storage, and the creator/`last_editor` save and backfill. `packages/harness/dashflows.test.mjs` uses synthetic fixtures for a valid card, each field problem, several problems together, a 409 conflict before 422, and the creator and last editor.
 -   `packages/server/src/routes/dashflows/field-check.test.ts`: the save route returns 422 with the problem list and 409 without one. `packages/server/src/middlewares/errors/` copies only the card id, field, code and message onto the JSON error.
--   `packages/harness/dashflows.mjs` and its co-located tests: typed materialization and SQLite snapshot storage.
--   `packages/harness/dashflows-postgres.mjs`, `dashflows-postgres.test.mjs` and `test/dashflows-pg.mjs`: the application-database backend, boot copy/verify, rollback and privilege refusal behind `CUTTLELY_APP_DATABASE_STORES`; `dashflows.test.mjs` runs its store suite on both backends.
+-   `packages/harness/dashflows-postgres.mjs`, `dashflows-postgres.test.mjs` and `test/dashflows-pg.mjs`: the application-database backend, boot copy/verify, rollback and privilege refusal behind `CUTTLELY_APP_DATABASE_STORES`; `dashflows.test.mjs` runs its store suite on both backends. The copy lists include `last_editor`, and a fingerprint stored before that column still verifies.
 -   `packages/server/src/services/dashflows/` and `routes/dashflows/`: authenticated workspace API and schedule polling.
 -   `packages/ui/src/views/dashflows/`: canvas, source binding, evidence, team view and source-field preset.
 

@@ -4,12 +4,28 @@ import * as path from 'path'
 import {
     removeInvalidImageMarkdown,
     convertRequireToImport,
+    convertMultiOptionsToStringArray,
     COMMONJS_REQUIRE_REGEX,
     IMPORT_EXTRACTION_REGEX,
     executeJavaScriptCode,
     assertImageHasBrowser,
     IMAGE_WITHOUT_BROWSER_ERROR
 } from './utils'
+
+describe('convertMultiOptionsToStringArray', () => {
+    it('keeps a real string array and parses a JSON string array', () => {
+        expect(convertMultiOptionsToStringArray(['text/plain', 'application/pdf'])).toEqual(['text/plain', 'application/pdf'])
+        expect(convertMultiOptionsToStringArray('["text/plain","application/pdf"]')).toEqual(['text/plain', 'application/pdf'])
+    })
+
+    it('returns an empty list for a cleared, empty, or unset value', () => {
+        expect(convertMultiOptionsToStringArray('[]')).toEqual([])
+        expect(convertMultiOptionsToStringArray('')).toEqual([])
+        expect(convertMultiOptionsToStringArray('   ')).toEqual([])
+        expect(convertMultiOptionsToStringArray(undefined)).toEqual([])
+        expect(convertMultiOptionsToStringArray(null)).toEqual([])
+    })
+})
 
 describe('assertImageHasBrowser', () => {
     it('does nothing when the marker file is absent', () => {
