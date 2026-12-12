@@ -461,6 +461,38 @@ import { api, check, root, WS } from './lib.mjs'
         )
     }
 
+    // A ledger larger than one lookup page is still checked id by id. A full ledger verifies. One missing id fails.
+    {
+        const { t, id } = await setup('paged-lookup', { storeCountFetchPage: 2 })
+        const fetch = t.fake.fetch.bind(t.fake)
+        const pages = []
+        t.fake.fetch = async (ids) => {
+            pages.push(ids.length)
+            return fetch(ids)
+        }
+        const quiet = await run(id, 'incremental')
+        const before = served(id)
+        const gone = [...t.fake.rows.keys()].sort().at(-1)
+        await t.fake.deleteMany([gone])
+        const gap = await run(id, 'incremental')
+        check(
+            'a ledger larger than the lookup page is still checked id by id',
+            quiet.status === 'succeeded' &&
+                quiet.counters.storeCount?.status === 'verified' &&
+                quiet.counters.storeCount.by === 'fetch' &&
+                pages.length > 1 &&
+                pages.every((size) => size <= 2) &&
+                gap.status === 'failed' &&
+                /1 recorded chunk ids are missing/.test(gap.error || '') &&
+                served(id).served_version === before.served_version,
+            JSON.stringify({
+                quiet: [quiet.status, quiet.counters?.storeCount],
+                pages,
+                gap: [gap.status, gap.error]
+            })
+        )
+    }
+
     // A missing recorded vector plus one extra vector keeps the aggregate count equal to the ledger.
     {
         const { t, id } = await setup('masked-count')

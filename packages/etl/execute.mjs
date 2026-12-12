@@ -38,8 +38,8 @@ const RATE_WINDOW_MS = 10000
 // Store-count check (E9a). Remote counts are eventually consistent, so a mismatch has to last this long.
 const COUNT_SETTLE_MS = 30000
 const COUNT_POLL_MS = 5000
-// Above this many records, missing ids are not looked up one by one; every source is flagged instead.
-const COUNT_FETCH_CAP = 100000
+// Recorded chunk ids are looked up one page at a time. The page bounds memory; there is no ledger-size cutoff.
+const COUNT_FETCH_PAGE = 1000
 const STORE_COUNT_MARK = 'e9a'
 // Written instead of the mark when the store could not be verified either way: the next run verifies at its start.
 const STORE_COUNT_VERIFY = 'verify'
@@ -397,13 +397,34 @@ async function storeCall(state, what, fn) {
     }
 }
 
-// Recorded chunk ids that fetch-by-id does not return, as { value } or { error }. value is null when they
-// cannot be looked up one by one (no fetch API, or more than COUNT_FETCH_CAP records; E9b replaces that
-// fallback, which flags every source, with a sampled fetch).
-async function findMissing(pipelineId, store, state) {
-    if (!store.missing || (await recordCount(pipelineId)) > COUNT_FETCH_CAP) return { value: null }
-    const ids = (await etlStore.all('SELECT chunk_id FROM records WHERE pipeline_id = ?', [pipelineId])).map((row) => row.chunk_id)
-    return storeCall(state, 'fetch', () => store.missing(ids))
+function fetchPageSize(ctx) {
+    const asked = Number(ctx?.storeCountFetchPage)
+    if (Number.isInteger(asked) && asked > 0 && asked <= COUNT_FETCH_PAGE) return asked
+    return COUNT_FETCH_PAGE
+}
+
+// Recorded chunk ids that fetch-by-id does not return, as { value } or { error }. value is null when this
+// store cannot look ids up. Ids are read in bounded pages and each page is looked up on its own, so a large
+// ledger is still checked and only the missing ids are kept.
+async function findMissing(pipelineId, store, state, pageSize = COUNT_FETCH_PAGE) {
+    if (typeof store.missing !== 'function') return { value: null }
+    const size = Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, COUNT_FETCH_PAGE) : COUNT_FETCH_PAGE
+    const missing = []
+    let after = ''
+    for (;;) {
+        const rows = await etlStore.all('SELECT chunk_id FROM records WHERE pipeline_id = ? AND chunk_id > ? ORDER BY chunk_id LIMIT ?', [
+            pipelineId,
+            after,
+            size
+        ])
+        if (!rows.length) return { value: missing }
+        const ids = rows.map((row) => row.chunk_id)
+        const answer = await storeCall(state, 'fetch', () => store.missing(ids))
+        if (answer.error || !Array.isArray(answer.value)) return answer.error ? answer : { value: null }
+        for (const id of answer.value) missing.push(id)
+        if (rows.length < size) return { value: missing }
+        after = ids[ids.length - 1]
+    }
 }
 
 // Sources whose vectors are missing from the store: drop the missing chunk ids from records (and the
@@ -507,17 +528,18 @@ async function verdictForPendingDeletes(pipeline, store, state, pending, count, 
 //   verified by count, and that count does not prove every recorded vector is present. A higher
 //   count is store_count_excess with the same limit.
 // - A shared namespace, the default namespace, or a store with no count API is not proved by a count.
-//   When that store can look ids up and the ledger has recorded ids, those ids are looked up anyway.
+//   When that store can look ids up and the ledger has recorded ids, those ids are looked up in bounded pages.
 //   Any missing recorded id, or a lookup that fails, fails the run. When it cannot look ids up, the
 //   run records not verified and continues.
-// - count short: fetch-by-id decides. 0 missing: store_count_lagging, a warning. Ids missing (or more than
-//   COUNT_FETCH_CAP records, so no per-id answer): store_count_mismatch, the sources are flagged and the run
+// - count short: fetch-by-id decides, in bounded pages, with no ledger-size cutoff. 0 missing:
+//   store_count_lagging, a warning. Ids missing: store_count_mismatch, the sources are flagged and the run
 //   fails. Fetch failing twice: store_count_unverified, the run fails and nothing is marked synced.
 // - count failing twice: fetch-by-id decides alone. If it cannot answer either (no evidence either way), the run
 //   completes with store_unverified and the next run verifies at its start (the pre-E9a heal path).
 // Every count or fetch call is retried once first.
 async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
     const pending = pendingSweepDeletes(state)
+    const pageSize = fetchPageSize(ctx)
     const scope = storeScope(spec.store, pipeline.name)
     let reason = null
     if (!store.canCount || !scope) reason = 'the store has no count API'
@@ -530,7 +552,7 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
         const canLookup = typeof store.missing === 'function'
         const records = canLookup ? await recordCount(pipeline.id) : 0
         if (canLookup && (pending.length || records > 0)) {
-            const fetched = await findMissing(pipeline.id, store, state)
+            const fetched = await findMissing(pipeline.id, store, state, pageSize)
             const count = { store: null, records, polls: 0 }
             if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, count, fetched)
             if (fetched.error) {
@@ -589,7 +611,7 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
     const count = { store: actual, records, polls, ...(stale ? { staleKept: stale } : {}) }
     if (countError) {
         const failed = `the count call failed twice (${storeError(countError)})`
-        const fetched = await findMissing(pipeline.id, store, state)
+        const fetched = await findMissing(pipeline.id, store, state, pageSize)
         if (pending.length) return verdictForPendingDeletes(pipeline, store, state, pending, { ...count, countError: failed }, fetched)
         if (fetched.value?.length === 0) {
             state.counters.storeCount = { status: 'verified', by: 'fetch', ...count, countError: failed }
@@ -631,7 +653,7 @@ async function checkStoreCount({ pipeline, spec, store, state, ctx }) {
             } extra vectors are not ETL's (orphans or another writer). This store cannot look up ids, so the count does not prove every recorded vector is present. The run is served.`
         }
     }
-    const fetched = await findMissing(pipeline.id, store, state)
+    const fetched = await findMissing(pipeline.id, store, state, pageSize)
     if (fetched.error) {
         state.counters.storeCount = {
             status: 'unverified',
