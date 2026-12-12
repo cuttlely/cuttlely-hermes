@@ -372,4 +372,123 @@ describe('Box nested ETL', () => {
             api.configureRunner({ contextFor: () => ({}) })
         }
     })
+
+    it('finishes a sweep batch that stopped after the vector delete and before the ledger commit', async () => {
+        let hideNested = false
+        let crashAfterVectors = false
+        const gapCall = {
+            ...call,
+            client: {
+                ...call.client,
+                async listFolder(folderId, marker) {
+                    if (hideNested && folderId === 'folder-child') return { items: [] }
+                    return call.client.listFolder(folderId, marker)
+                }
+            }
+        }
+        const gapInit = async (nodeData) => {
+            const pinned = typeof nodeData.inputs?.boxPinnedVersion === 'string' ? nodeData.inputs.boxPinnedVersion : ''
+            const selected = nodeData.inputs?.selectedFiles
+            const fileIds = typeof selected === 'string' && selected ? [selected] : undefined
+            const options = {}
+            if (nodeData.inputs?.boxMetadataOnly) options.metadataOnly = true
+            if (pinned) options.pinnedVersion = pinned
+            const result = await ingestBox(
+                gapCall,
+                { fileIds, recursive: nodeData.inputs?.includeSubfolders === true, maxFiles: 100 },
+                [],
+                options
+            )
+            return documentsForIndex(result)
+        }
+        const gapFlow = {
+            ...flow,
+            nodes: flow.nodes.map((node) =>
+                node.id === 'box-nested'
+                    ? { ...node, id: 'box-sweep-gap' }
+                    : node.id === 'vs'
+                    ? { ...node, data: { ...node.data, inputs: { collection: 'box-sweep-gap' } } }
+                    : node
+            ),
+            edges: flow.edges.map((edge) => ({
+                ...edge,
+                source: edge.source === 'box-nested' ? 'box-sweep-gap' : edge.source
+            }))
+        }
+        const etlStore = await import('../packages/etl/store.mjs')
+        api.configureRunner({
+            contextFor: () => ({
+                componentNodes: { box: { init: gapInit } },
+                workspaceId: WS,
+                faults: {
+                    sweepVectorsDeleted() {
+                        if (crashAfterVectors) throw new CrashSignal('sweepVectorsDeleted')
+                    }
+                }
+            })
+        })
+        try {
+            const saved = await api.recordVersion({
+                workspaceId: WS,
+                id: 'box-sweep-gap',
+                name: 'Box sweep gap',
+                flowData: gapFlow
+            })
+            check('a vector-delete gap pipeline compiles', saved.problems.length === 0, saved.problems.join('; '))
+            const indexed = await api.startRun('box-sweep-gap', { mode: 'incremental', settings })
+            await api.waitForIdle()
+            const indexedDetail = JSON.parse(JSON.stringify(await api.runDetail(indexed.id)))
+            check(
+                'the vector-delete gap pipeline indexes the nested file first',
+                indexedDetail.status === 'succeeded' && indexedDetail.counters?.box?.processed === 3,
+                JSON.stringify({ status: indexedDetail.status, error: indexedDetail.error, box: indexedDetail.counters?.box })
+            )
+            hideNested = true
+            crashAfterVectors = true
+            const crashed = await api.startRun('box-sweep-gap', { mode: 'incremental', settings })
+            await api.waitForIdle()
+            const held = JSON.parse(JSON.stringify(await api.runDetail(crashed.id)))
+            const pending = Array.isArray(held.counters?.boxPendingRemoved) ? held.counters.boxPendingRemoved : []
+            const batchIds = Array.isArray(held.counters?.sweepBatch?.ids) ? held.counters.sweepBatch.ids : []
+            const left = (await etlStore.all('SELECT source_id FROM records WHERE pipeline_id = ?', ['box-sweep-gap'])).map(
+                (row) => row.source_id
+            )
+            check(
+                'a crash after the vector delete keeps the stale batch and the ledger row',
+                held.status === 'running' &&
+                    held.checkpoint?.phase === 'sweep' &&
+                    batchIds.length > 0 &&
+                    !pending.includes('nested-1') &&
+                    left.includes('box-sweep-gap:nested-1') &&
+                    !String(held.error || '').includes('store_count_mismatch'),
+                JSON.stringify({
+                    status: held.status,
+                    error: held.error,
+                    checkpoint: held.checkpoint,
+                    batch: batchIds.length,
+                    pending,
+                    left
+                })
+            )
+            crashAfterVectors = false
+            const resumed = await api.resumeInterruptedRuns()
+            check('restart resumes the sweep after the vector delete', resumed.includes(held.id), resumed.join())
+            await api.waitForIdle()
+            const done = JSON.parse(JSON.stringify(await api.runDetail(held.id)))
+            check(
+                'resume finishes the saved batch without a store count mismatch',
+                done.status === 'succeeded' &&
+                    !String(done.error || '').includes('store_count_mismatch') &&
+                    done.counters?.box?.removed === 1 &&
+                    done.counters?.box?.removedIds?.includes('nested-1') &&
+                    done.summary?.box?.removedIds?.includes('nested-1') &&
+                    !(await etlStore.all('SELECT source_id FROM records WHERE pipeline_id = ?', ['box-sweep-gap'])).some(
+                        (row) => row.source_id === 'box-sweep-gap:nested-1'
+                    ),
+                JSON.stringify({ status: done.status, error: done.error, box: done.counters?.box, summary: done.summary?.box })
+            )
+        } finally {
+            api.configureRunner({ contextFor: () => ({}) })
+        }
+    })
 })

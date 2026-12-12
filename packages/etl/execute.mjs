@@ -844,6 +844,51 @@ async function* produce({ spec, pipeline, run, state, ctx, embedFp, control }) {
     }
 }
 
+function sweepBatchRows(rows) {
+    return rows.map((row) => ({ chunk_id: row.chunk_id, source_id: String(row.source_id || '') }))
+}
+
+// The vector delete is idempotent. The saved batch is the exact set to replay if the process stops
+// after that delete and before the ledger commit.
+async function commitSweepLedger({ pipeline, run, state, rows, seenSources }) {
+    const ids = rows.map((row) => row.chunk_id)
+    const deletedBefore = state.counters.deleted
+    const sweepBefore = state.steps.sweep ? { ...state.steps.sweep } : undefined
+    const pendingBefore = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : undefined
+    const batchBefore = state.counters.sweepBatch
+    try {
+        await etlStore.tx(async (t) => {
+            if (ids.length) {
+                await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
+            }
+            state.counters.deleted += ids.length
+            state.step('sweep', { deleted: state.counters.deleted })
+            noteCommittedBoxRemovals(state, rows, seenSources)
+            delete state.counters.sweepBatch
+            await state.persist(true, t)
+        })
+    } catch (error) {
+        state.counters.deleted = deletedBefore
+        if (sweepBefore) state.steps.sweep = sweepBefore
+        else delete state.steps.sweep
+        if (pendingBefore) state.counters.boxPendingRemoved = pendingBefore
+        else delete state.counters.boxPendingRemoved
+        if (batchBefore) state.counters.sweepBatch = batchBefore
+        else delete state.counters.sweepBatch
+        throw error
+    }
+}
+
+async function finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources }) {
+    const batch = state.counters.sweepBatch
+    const ids = Array.isArray(batch?.ids) ? batch.ids : []
+    const rows = Array.isArray(batch?.rows) ? batch.rows : []
+    if (!ids.length) return false
+    await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
+    await commitSweepLedger({ pipeline, run, state, rows, seenSources })
+    return true
+}
+
 async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
     state.checkpoint = { phase: 'sweep' }
     state.step('sweep', { status: 'running' })
@@ -858,29 +903,18 @@ async function sweep({ pipeline, run, store, state, control, settings, ctx }) {
     const select = 'SELECT chunk_id, source_id FROM records WHERE pipeline_id = ? AND (seen_run IS NULL OR seen_run != ?) LIMIT ?'
     for (;;) {
         if (control.stopRequested) return false
+        if (await finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources })) {
+            fault(ctx, 'sweepDeleteCommitted')
+            continue
+        }
         const rows = await etlStore.all(select, [pipeline.id, run.id, SWEEP_BATCH])
         if (!rows.length) break
         const ids = rows.map((row) => row.chunk_id)
+        state.counters.sweepBatch = { ids, rows: sweepBatchRows(rows) }
+        await state.persist(true)
         await retrying(() => store.delete(ids), { maxRetries: settings.maxRetries, signal: control.signal })
-        const deletedBefore = state.counters.deleted
-        const sweepBefore = state.steps.sweep ? { ...state.steps.sweep } : undefined
-        const pendingBefore = Array.isArray(state.counters.boxPendingRemoved) ? [...state.counters.boxPendingRemoved] : undefined
-        try {
-            await etlStore.tx(async (t) => {
-                await t.run(`DELETE FROM records WHERE pipeline_id = ? AND chunk_id IN (${inList(ids.length)})`, [pipeline.id, ...ids])
-                state.counters.deleted += ids.length
-                state.step('sweep', { deleted: state.counters.deleted })
-                noteCommittedBoxRemovals(state, rows, seenSources)
-                await state.persist(true, t)
-            })
-        } catch (error) {
-            state.counters.deleted = deletedBefore
-            if (sweepBefore) state.steps.sweep = sweepBefore
-            else delete state.steps.sweep
-            if (pendingBefore) state.counters.boxPendingRemoved = pendingBefore
-            else delete state.counters.boxPendingRemoved
-            throw error
-        }
+        fault(ctx, 'sweepVectorsDeleted')
+        await commitSweepLedger({ pipeline, run, state, rows: state.counters.sweepBatch.rows, seenSources })
         fault(ctx, 'sweepDeleteCommitted')
         const batchStop = fault(ctx, 'sweepBatch')
         if (batchStop === 'pause' || batchStop === 'cancel') control.stopRequested = batchStop
@@ -1122,6 +1156,16 @@ export async function executeRun(runId, { ctx = {}, control = { stopRequested: n
             }
         }
 
+        // A crash after the vector delete leaves this batch saved and the ledger rows still present.
+        // Finish that batch before the count check, or the missing vectors look like unexpected loss.
+        if (state.counters.sweepBatch?.ids?.length) {
+            const seenSources = new Set(
+                (
+                    await etlStore.all('SELECT source_id FROM sources WHERE pipeline_id = ? AND seen_run = ?', [pipeline.id, run.id])
+                ).map((row) => String(row.source_id || ''))
+            )
+            await finishSweepBatch({ pipeline, run, store, state, control, settings, seenSources })
+        }
         // The count check runs before the sweep, so a run that fails it deletes nothing.
         const counted = await checkStoreCount({ pipeline, spec, store, state, ctx })
         if (counted.mismatch) throw new EtlError('store_count_mismatch', mismatchText(counted.mismatch))
