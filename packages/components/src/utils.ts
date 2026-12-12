@@ -1114,19 +1114,31 @@ export const convertBaseMessagetoIMessage = (messages: BaseMessage[]): IMessage[
     return formatmessages
 }
 
-/**
- * Convert MultiOptions String to String Array
- * @param {string} inputString
- * @returns {string[]}
- */
-export const convertMultiOptionsToStringArray = (inputString: string): string[] => {
-    let ArrayString: string[] = []
-    try {
-        ArrayString = JSON.parse(inputString)
-    } catch (e) {
-        ArrayString = []
+function stringItems(value: unknown): string[] {
+    if (!Array.isArray(value)) return []
+    const items: string[] = []
+    for (const item of value) {
+        if (typeof item !== 'string') continue
+        const text = item.trim()
+        if (text) items.push(text)
     }
-    return ArrayString
+    return items
+}
+
+/**
+ * Multi-select values arrive as a real string array on a new card, or as a JSON string after a save.
+ * An empty string, an unset value, and "[]" are an empty list.
+ */
+export const convertMultiOptionsToStringArray = (input: unknown): string[] => {
+    if (Array.isArray(input)) return stringItems(input)
+    if (typeof input !== 'string') return []
+    const text = input.trim()
+    if (!text) return []
+    try {
+        return stringItems(JSON.parse(text))
+    } catch {
+        return []
+    }
 }
 
 /**

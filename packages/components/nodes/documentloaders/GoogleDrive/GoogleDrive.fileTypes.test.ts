@@ -11,6 +11,17 @@ jest.mock('../../../src', () => {
 
 const GoogleDrive = require('./GoogleDrive').nodeClass
 
+const defaultFileTypes = [
+    'application/vnd.google-apps.document',
+    'application/vnd.google-apps.spreadsheet',
+    'application/vnd.google-apps.presentation',
+    'text/plain',
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+]
+
 const textFile = {
     id: 'file-1',
     name: 'notes.txt',
@@ -42,6 +53,43 @@ function textResponse(body: string) {
     }
 }
 
+async function ingest(fileTypes: unknown) {
+    const queries: string[] = []
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith('/files') && url.searchParams.has('q')) {
+            const query = url.searchParams.get('q') || ''
+            queries.push(query)
+            const listed = !query.includes('mimeType=') || query.includes("mimeType='text/plain'") ? [textFile] : []
+            return jsonResponse({ files: listed })
+        }
+        if (url.pathname.endsWith('/files/file-1') && url.searchParams.get('alt') !== 'media') return jsonResponse(textFile)
+        if (url.searchParams.get('alt') === 'media') return textResponse('drive notes')
+        throw new Error(`unexpected fetch ${url}`)
+    }) as unknown as typeof fetch
+
+    const loader = new GoogleDrive()
+    const folder = await loader.init(
+        {
+            credential: 'drive-cred',
+            inputs: { folderId: 'folder-1', fileTypes, selectedFiles: '' },
+            outputs: { output: 'document' }
+        },
+        '',
+        {}
+    )
+    const selected = await loader.init(
+        {
+            credential: 'drive-cred',
+            inputs: { selectedFiles: 'file-1', fileTypes },
+            outputs: { output: 'document' }
+        },
+        '',
+        {}
+    )
+    return { queries, folder, selected }
+}
+
 describe('Google Drive file types', () => {
     const originalFetch = global.fetch
 
@@ -49,56 +97,28 @@ describe('Google Drive file types', () => {
         global.fetch = originalFetch
     })
 
-    it('loads every file in a folder when File Types is cleared to []', async () => {
-        const queries: string[] = []
-        global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-            const url = new URL(String(input))
-            if (url.pathname.endsWith('/files') && url.searchParams.has('q')) {
-                queries.push(url.searchParams.get('q') || '')
-                return jsonResponse({ files: [textFile] })
-            }
-            if (url.searchParams.get('alt') === 'media') return textResponse('folder notes')
-            throw new Error(`unexpected fetch ${url}`)
-        }) as unknown as typeof fetch
-
-        const loader = new GoogleDrive()
-        const docs = await loader.init(
-            {
-                credential: 'drive-cred',
-                inputs: { folderId: 'folder-1', fileTypes: '[]', selectedFiles: '' },
-                outputs: { output: 'document' }
-            },
-            '',
-            {}
-        )
-
-        expect(queries).toEqual(["'folder-1' in parents and trashed = false"])
-        expect(docs).toEqual([
-            expect.objectContaining({ pageContent: 'folder notes', metadata: expect.objectContaining({ fileId: 'file-1' }) })
+    it('keeps a real default array as a MIME filter for folder and selected-file ingest', async () => {
+        const { queries, folder, selected } = await ingest(defaultFileTypes)
+        expect(queries).toHaveLength(1)
+        for (const mimeType of defaultFileTypes) expect(queries[0]).toContain(`mimeType='${mimeType}'`)
+        expect(folder).toEqual([expect.objectContaining({ pageContent: 'drive notes' })])
+        expect(selected).toEqual([
+            expect.objectContaining({ pageContent: 'drive notes', metadata: expect.objectContaining({ fileName: 'notes.txt' }) })
         ])
     })
 
-    it('loads a selected file when File Types is cleared to []', async () => {
-        global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-            const url = new URL(String(input))
-            if (url.pathname.endsWith('/files/file-1') && url.searchParams.get('alt') !== 'media') return jsonResponse(textFile)
-            if (url.searchParams.get('alt') === 'media') return textResponse('selected notes')
-            throw new Error(`unexpected fetch ${url}`)
-        }) as unknown as typeof fetch
+    it.each([[['application/pdf']], ['["application/pdf"]']])('filters folder and selected files for %j', async (fileTypes) => {
+        const { queries, folder, selected } = await ingest(fileTypes)
+        expect(queries[0]).toContain("mimeType='application/pdf'")
+        expect(queries[0]).not.toContain("mimeType='text/plain'")
+        expect(folder).toEqual([])
+        expect(selected).toEqual([])
+    })
 
-        const loader = new GoogleDrive()
-        const docs = await loader.init(
-            {
-                credential: 'drive-cred',
-                inputs: { selectedFiles: 'file-1', fileTypes: '[]' },
-                outputs: { output: 'document' }
-            },
-            '',
-            {}
-        )
-
-        expect(docs).toEqual([
-            expect.objectContaining({ pageContent: 'selected notes', metadata: expect.objectContaining({ fileName: 'notes.txt' }) })
-        ])
+    it.each(['[]', '', undefined])('loads folder and selected files when File Types is %p', async (fileTypes) => {
+        const { queries, folder, selected } = await ingest(fileTypes)
+        expect(queries).toEqual(["'folder-1' in parents and trashed = false"])
+        expect(folder).toEqual([expect.objectContaining({ pageContent: 'drive notes' })])
+        expect(selected).toEqual([expect.objectContaining({ metadata: expect.objectContaining({ fileId: 'file-1' }) })])
     })
 })
