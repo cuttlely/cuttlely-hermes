@@ -40,7 +40,7 @@ async function readCredentialList() {
 }
 
 export async function guardCredentialExport(needsList, produce, load) {
-    const credentials = needsList ? await credentialsForExport(load) : undefined
+    const credentials = needsList ? await credentialsForExport(load) : []
     return runCredentialExport(() => produce(credentials))
 }
 

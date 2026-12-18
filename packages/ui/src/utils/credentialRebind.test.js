@@ -741,4 +741,47 @@ describe('credential export and import', () => {
         expect(credentialRebindError(rebound)).toBe('')
         expect(rebound.flow.nodes[0].data.inputs.modelName).toBe('gpt-5.6-luna')
     })
+
+    it('keeps a credential mark when the flow has no credential id to look up', async () => {
+        const mark = { $credential: { name: 'Bakery model', credentialName: 'openAIApi' } }
+        const saved = {
+            nodes: [
+                {
+                    id: 'chatOpenAI_0',
+                    data: {
+                        id: 'chatOpenAI_0',
+                        label: 'Model',
+                        name: 'chatOpenAI',
+                        type: 'ChatOpenAI',
+                        credential: mark,
+                        inputParams: [{ name: 'modelName', type: 'string' }],
+                        inputAnchors: [],
+                        inputs: { modelName: 'gpt-5.6-luna' },
+                        outputAnchors: [],
+                        outputs: {},
+                        selected: false
+                    }
+                }
+            ],
+            edges: []
+        }
+        expect(flowNeedsCredentialList(saved)).toBe(false)
+        let fetched = false
+        const exported = await guardCredentialExport(
+            flowNeedsCredentialList(saved),
+            (credentials) => {
+                expect(credentials).toEqual([])
+                return generateExportFlowData(JSON.parse(JSON.stringify(saved)), ['chatOpenAI'], credentials)
+            },
+            async () => {
+                fetched = true
+                return { data: credentials }
+            }
+        )
+        expect(fetched).toBe(false)
+        expect(exported.count).toBe(0)
+        expect(exported.notice).toBe('')
+        expect(exported.result.nodes[0].data.credential).toEqual(mark)
+        expect(exported.result.nodes[0].data.inputs.modelName).toBe('gpt-5.6-luna')
+    })
 })
