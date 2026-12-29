@@ -1,14 +1,8 @@
-## Hermes 1.8.2 preparation
+## Hermes 1.8.3 preparation
 
-The Hermes maintenance repository is preparing 1.8.2 from the published [1.8.1 release](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.1). The coordinator sends a five-minute heartbeat on its reserved PostgreSQL connection, bounds each probe to ten seconds, skips a busy session and stops on failure or closure. Safe driver codes, connection age, last-success age and an available backend PID support correlation without raw error text or connection details. Losing coordinator ownership still blocks work and fails health probes until a host restart reacquires the lock and checks storage state. No automatic reconnect or provider-specific cause is claimed.
+The [1.8.2 release](https://github.com/cuttlely/cuttlely-hermes/releases/tag/v1.8.2) added PostgreSQL coordinator heartbeats and quoted table selection fixes. The 1.8.3 candidate adds process replacement after loss of the session holding the storage advisory lock. The old process blocks work immediately and exits with 77 after bounded shutdown. The packaged launcher retries with backoff and runs the normal startup checks before allowing new work. Direct Node and standalone worker deployments need a supervisor.
 
-PostgreSQL table selection matches equivalent quoted identifiers while preserving schema, case and embedded-identifier boundaries. The picker retains saved selections across refresh without false missing rows or duplicate choices; runtime selection and describe matching preserve the same identity boundaries. Existing permissions and selected-table restrictions remain enforced.
-
-Focused heartbeat, connection-adapter and picker regression checks pass. The baseline offline Harness check passes after prerequisite package builds. README translation and version-consistency checks pass. The website build checks 83 pages and 12,539 internal links. Full verification on the final committed head, candidate-image startup, publication and existing-install upgrade verification remain separate pending steps. These local checks do not establish that a managed-network disconnect has been resolved on a deployed service.
-
-The crash-recovery lease fixture uses controlled clocks with real renewal timers and process termination. It checks refusal immediately before expiry, acquisition exactly at expiry and stale-owner fencing without depending on child-process startup speed. Ten consecutive focused runs passed all 80 tests. The capacity-admission body-identity regression also controls the clock and backoff while retaining its original wait budget. The diagnostics regression uses a harmless invalid driver-code value; the secret scan passes.
-
-Release documentation covers both fixes and distinguishes Hermes image/source/archive distribution from the shared native npm packages. Publish only the Hermes image and matching tested archive/checksum through this repository's release. The complete team handoff read covered all ten required files in 112 retained contiguous pages before these notes were edited; source reconstruction and observed-output coverage were checked. Historical implementation and release receipts below retain their original scope.
+Local PostgreSQL checks covered termination of the reserved session and a database outage lasting through multiple launcher attempts. The replacement held one lock, preserved the test row and passed both health checks. Focused server, settings, launcher and storage checks passed. Full verification, release image startup and deployment checks are separate steps. The upstream cause of any particular disconnect requires database and hosting evidence.
 
 ## Box connector
 
@@ -16,7 +10,7 @@ This checkout adds a Box user OAuth credential, a document loader, and a tool. S
 
 ## PostgreSQL storage coordinator health
 
-If the PostgreSQL storage coordinator loses its session, the public storage status and blocked API requests report `coordinator_connection_lost`. The storage status shows a pause only during an upgrade or rollback. Readiness and liveness return 503 after the session is lost. Restarting Cuttlely reacquires the shared advisory lock and checks the durable storage state before admitting new work.
+If the PostgreSQL storage coordinator loses its session, the public storage status and blocked API requests report `coordinator_connection_lost`. The storage status shows a pause only during an upgrade or rollback. Readiness and liveness return 503 after the session is lost. The launcher replaces the stack. A new process must acquire the shared advisory lock and check durable storage before admitting new work.
 
 ## 1.7.15 release
 
