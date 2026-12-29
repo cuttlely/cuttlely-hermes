@@ -267,6 +267,21 @@ test(
             assert.equal(retry.status, 77)
             assert.equal(retry.stdout, '')
             assert.equal(retry.stderr.includes('127.0.0.1'), false)
+            // Accept connections but stall the marker read past the settings worker's statement_timeout.
+            const locker = new Client({ host, port, user, password, database })
+            await locker.connect()
+            try {
+                await locker.query('BEGIN')
+                await locker.query('LOCK TABLE public.cuttlely_server_settings IN ACCESS EXCLUSIVE MODE')
+                const stalled = boot('retry-stalled', recovery)
+                assert.equal(stalled.status, 77)
+                assert.equal(stalled.stdout, '')
+                assert.equal(stalled.stderr.includes('cuttlely_server_settings'), false)
+            } finally {
+                await locker.query('ROLLBACK')
+                await locker.end()
+            }
+            assert.equal(boot('retry-stalled', recovery).status, 0)
             const wrongKey = boot('wrong-key', {
                 ...recovery,
                 CUTTLELY_SECRETKEY_OVERWRITE: 'wrong-key',

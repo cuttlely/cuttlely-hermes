@@ -1,4 +1,4 @@
-import { coordinatorRecovery, retryCoordinatorBoot } from './coordinatorRecovery'
+import { coordinatorRecovery, retryCoordinatorBoot, transientSettingsError } from './coordinatorRecovery'
 
 afterEach(() => {
     jest.useRealTimers()
@@ -45,4 +45,13 @@ test('only transient failures on a PostgreSQL replacement can retry', () => {
     for (const code of ['28P01', 'STORAGE_START_FAILED', '42P01', '3D000', undefined]) {
         expect(retryCoordinatorBoot({ code }, env)).toBe(false)
     }
+})
+
+test('only the bounded settings queries retry driver and server query timeouts', () => {
+    for (const error of [new Error('Query read timeout'), { code: '57014' }]) {
+        expect(transientSettingsError(error)).toBe(true)
+        expect(retryCoordinatorBoot(error, { DATABASE_TYPE: 'postgres', CUTTLELY_STORAGE_RECOVERY: '1' })).toBe(false)
+    }
+    expect(transientSettingsError(new Error('invalid settings store'))).toBe(false)
+    expect(transientSettingsError({ code: '28P01' })).toBe(false)
 })

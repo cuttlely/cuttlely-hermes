@@ -47,3 +47,13 @@ export function transientPostgresError(error: unknown): boolean {
         err?.code || ''
     )
 }
+
+// The settings worker runs only fixed bootstrap queries with short deadlines.
+// Do not generalize SQL cancellation to operator actions or migrations.
+export function transientSettingsError(error: unknown): boolean {
+    return (
+        transientPostgresError(error) ||
+        (error as { code?: string } | undefined)?.code === '57014' ||
+        (error instanceof Error && error.message === 'Query read timeout')
+    )
+}

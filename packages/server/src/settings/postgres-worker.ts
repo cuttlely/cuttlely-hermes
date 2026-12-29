@@ -1,6 +1,6 @@
 // Runs the asynchronous Postgres driver off the thread that reads settings during CLI bootstrap.
 import fs from 'fs'
-import { transientPostgresError } from '../startup/coordinatorRecovery'
+import { transientSettingsError } from '../startup/coordinatorRecovery'
 import path from 'path'
 import { parentPort, workerData, MessagePort } from 'worker_threads'
 import { readPrivateFile } from './privateFile'
@@ -91,9 +91,9 @@ async function take(token: string): Promise<boolean> {
             client.release()
             return false
         }
-    } catch {
+    } catch (error) {
         client.release(true)
-        throw new Error('settings lock failed')
+        throw error
     }
     const onError = () => {
         sessions.delete(token)
@@ -146,7 +146,7 @@ parentPort!.on('message', async ({ request, port, ready }: { request: SettingsRe
         port.postMessage({ result: await execute(request) })
     } catch (error) {
         // PostgreSQL errors may contain connection details or query parameters.
-        port.postMessage({ failed: true, transient: transientPostgresError(error) })
+        port.postMessage({ failed: true, transient: transientSettingsError(error) })
     } finally {
         Atomics.store(ready, 0, 1)
         Atomics.notify(ready, 0)
