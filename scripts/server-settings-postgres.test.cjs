@@ -260,7 +260,33 @@ test(
                     DATABASE_NAME: database
                 }
             )
-            const wrongKey = boot('wrong-key', { CUTTLELY_SECRETKEY_OVERWRITE: 'wrong-key', FLOWISE_SECRETKEY_OVERWRITE: 'wrong-key' })
+            const disconnected = { [urlKey]: 'postgres://127.0.0.1:1/unused' }
+            assert.equal(boot('cold-offline', disconnected).status, 3)
+            const recovery = { CUTTLELY_STORAGE_RECOVERY: '1' }
+            const retry = boot('retry-offline', { ...recovery, ...disconnected })
+            assert.equal(retry.status, 77)
+            assert.equal(retry.stdout, '')
+            assert.equal(retry.stderr.includes('127.0.0.1'), false)
+            // Accept connections but stall the marker read past the settings worker's statement_timeout.
+            const locker = new Client({ host, port, user, password, database })
+            await locker.connect()
+            try {
+                await locker.query('BEGIN')
+                await locker.query('LOCK TABLE public.cuttlely_server_settings IN ACCESS EXCLUSIVE MODE')
+                const stalled = boot('retry-stalled', recovery)
+                assert.equal(stalled.status, 77)
+                assert.equal(stalled.stdout, '')
+                assert.equal(stalled.stderr.includes('cuttlely_server_settings'), false)
+            } finally {
+                await locker.query('ROLLBACK')
+                await locker.end()
+            }
+            assert.equal(boot('retry-stalled', recovery).status, 0)
+            const wrongKey = boot('wrong-key', {
+                ...recovery,
+                CUTTLELY_SECRETKEY_OVERWRITE: 'wrong-key',
+                FLOWISE_SECRETKEY_OVERWRITE: 'wrong-key'
+            })
             assert.equal(wrongKey.status, 3)
             assert.equal(wrongKey.stdout, '')
             assert.ok(wrongKey.stderr.includes('Postgres server settings could not be loaded'))

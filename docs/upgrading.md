@@ -6,6 +6,12 @@ Read the release's entry in the [changelog](../CHANGELOG.md) first. Anything you
 
 On the starting page after an in-place restart, liveness can already answer 200 while sign-in and `/api` still answer 503. Wait for startup to finish before signing in or calling the API.
 
+## Upgrading to 1.8.3
+
+Back up PostgreSQL, any local storage and the installation key. Keep the same database, encryption key and TLS settings. This patch needs no schema change. Use the Hermes image or run `scripts/start-cuttlely.sh` from the updated source. If you start the Node server or a separate queue worker directly, configure its process manager to restart on nonzero exit with backoff.
+
+After a lost coordinator connection, the application blocks storage access and exits with code 77. The launcher starts a fresh stack and checks the database lock and storage state before admitting traffic. A request interrupted by the restart may need review before retrying. Check both `/api/v1/ping/live` and `/api/v1/ping` and open a saved flow. If the problem repeats, correlate the event with database logs. [Coordinator recovery](./how-to/postgres-side-stores.md#coordinator-connection-health).
+
 ## Upgrading to 1.8.2
 
 Back up the application database, runtime data and original installation key before replacing the container. Keep the verified database, storage, TLS and operator configuration. This patch adds no schema migration or required setting and preserves default-Off access-key enforcement.

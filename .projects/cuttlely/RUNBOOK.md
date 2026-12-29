@@ -1,3 +1,9 @@
+## Hermes 1.8.3 coordinator recovery
+
+Use an isolated, disposable local PostgreSQL instance. After building, run `node --test --test-concurrency=1 scripts/server-settings-postgres.test.cjs scripts/start-restart-loop.test.mjs packages/etl/check/upgrade-control.test.mjs` and `node --test --test-name-pattern='new-postgres recovers' scripts/storage-replacement.test.mjs`. The latter terminates a lock-owning test session. Never target a shared database. Include the server's coordinator recovery, app store and ping suites.
+
+A lost coordinator session blocks storage and triggers exit 77 within ten seconds. The packaged launcher waits two seconds, doubles the delay up to sixty seconds and resets it after five minutes of uptime. During replacement, transient PostgreSQL outages can retry. Investigate persistent errors, a failed key check or an upgrade refusal before resuming. Direct Node and standalone workers need a process supervisor. Check readiness and storage status before retrying interrupted work. See [PostgreSQL storage](../../docs/how-to/postgres-side-stores.md).
+
 ## Hermes coordinator and table-selection checks
 
 For the 1.8.2 maintenance fixes, run the coordinator cases in `packages/etl/check/upgrade-control.test.mjs`, the server's `src/utils/appStoreSource.test.ts` and ping tests, the UI checkbox utility/component tests, and the PostgreSQL relation-selection checks. Use disposable test storage and databases. The five-minute coordinator heartbeat uses its reserved session, skips busy work and has a ten-second deadline; it does not reconnect or recover lost advisory-lock ownership. Correlate the safe driver/timing/PID diagnostics with hosting and database logs.

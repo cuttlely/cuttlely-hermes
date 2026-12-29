@@ -50,7 +50,19 @@ test('coordinator loss closes storage access without marking idle phases as upgr
         }
     }
     async function checkPhase({ enabled, phase, newPostgresApplication = false, stopJobsBeforeLoss = false }) {
-        const controller = await startStorageUpgrade({ source, config: source.connection, enabled, log, newPostgresApplication })
+        let requests = 0
+        const controller = await startStorageUpgrade({
+            source,
+            config: source.connection,
+            enabled,
+            log,
+            newPostgresApplication,
+            onCoordinatorLost() {
+                assert.throws(assertStorageReady, { code, status: 503 })
+                assert.throws(gate.assertOpen, { code, status: 503 })
+                requests++
+            }
+        })
         try {
             if (stopJobsBeforeLoss) {
                 await controller.transition('stop-jobs', { confirm: 'STOP' })
@@ -66,6 +78,7 @@ test('coordinator loss closes storage access without marking idle phases as upgr
             const previousErrors = errors.length
             disconnect()
             disconnect()
+            assert.equal(requests, 1)
             assert.equal(errors.length, previousErrors + 1)
             assert.match(errors.at(-1), /coordinator_connection_lost/)
             assert.equal(controller.paused(), active)

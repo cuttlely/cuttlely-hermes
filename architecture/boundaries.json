@@ -1440,6 +1440,7 @@
                 "packages/server/src/metrics/names.ts",
                 "packages/server/src/services/nodes/nodeIcon.ts",
                 "packages/server/src/services/settings/canvasCardLook.ts",
+                "packages/server/src/startup/coordinatorRecovery.ts",
                 "packages/server/src/startup/databaseHealth.ts",
                 "packages/server/src/startup/startingPage.ts",
                 "packages/server/src/startup/flowiseUpgradeGuard.ts",

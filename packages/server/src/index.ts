@@ -64,6 +64,7 @@ import { identityStore } from './identity/production'
 import { applyDocumentFrameHeaders, applySetupHeaders, isSetupDocumentPath } from './identity/sessionGuard'
 import { announceFirstRunSetup, createStartupPrinter, reissueExpiredSetupIfOpen, watchFirstRunSetup } from './identity/setupCode'
 import { markDatabaseOpened, readyBanner, setBootStep, startStartingPage } from './startup/startingPage'
+import { coordinatorRecovery, COORDINATOR_EXIT_CODE, retryCoordinatorBoot } from './startup/coordinatorRecovery'
 import { DatabaseHealth, databaseWhere, setDatabaseHealth } from './startup/databaseHealth'
 import { drainTimeoutMs, refuseWhileShuttingDown, shutdownDrain } from './settings/runs'
 import { logUnsupportedFlowiseUpgrade, runSupportedMigrations } from './startup/flowiseUpgradeGuard'
@@ -153,6 +154,10 @@ export class App {
                 undefined,
                 {
                     newPostgresApplication,
+                    onCoordinatorLost: coordinatorRecovery(
+                        () => shutdown(5000),
+                        (message) => logger.warn(message)
+                    ),
                     pausePredictions: (paused) => this.abortControllerPool?.pauseForStorage(paused),
                     ...applicationFileStorage(),
                     versionHistory: {
@@ -261,6 +266,10 @@ export class App {
             logger.info('🎉 [server]: All initialization steps completed successfully!')
         } catch (error) {
             if (error instanceof InstallationKeyGuardError || (error as { code?: string })?.code === 'STORAGE_START_FAILED') throw error
+            if (retryCoordinatorBoot(error)) {
+                logger.warn('PostgreSQL is unavailable during coordinator recovery. Retrying via the supervisor.')
+                process.exit(COORDINATOR_EXIT_CODE)
+            }
             this.initError = error
             if (!logUnsupportedFlowiseUpgrade(error, logger)) {
                 logger.error('❌ [server]: Error during Data Source initialization:', error)
