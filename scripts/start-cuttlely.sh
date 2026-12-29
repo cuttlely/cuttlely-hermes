@@ -24,8 +24,10 @@ if [[ -z "${CUTTLELY_START_INNER:-}" ]]; then
     trap forward_stop TERM INT
     # Only the first inner copy is the container's first boot. Every later copy is a restart in place, where
     # /api/v1/ping/live answers as soon as the server listens and the profile recompile gates readiness only.
-    unset CUTTLELY_STACK_RESTARTED
+    unset CUTTLELY_STACK_RESTARTED CUTTLELY_STORAGE_RECOVERY
+    storage_delay=2
     while true; do
+        started_at=$SECONDS
         if [[ "$recovery_restart" -eq 1 ]]; then
             # Reuse the boot gate's existing background-compile cap on recovery only.
             # Keep this outage below Render's sustained-failure window as well as Docker's probe budget.
@@ -45,6 +47,23 @@ if [[ -z "${CUTTLELY_START_INNER:-}" ]]; then
         done
         inner_pid=""
         export CUTTLELY_STACK_RESTARTED=1
+        # A lost PostgreSQL session takes its advisory locks with it. Replace every
+        # child and repeat normal storage validation, even if the pool still works.
+        if [[ "$stopping" -eq 0 && "$status" -eq 77 ]]; then
+            if (( SECONDS - started_at >= 300 )); then storage_delay=2; fi
+            echo "Storage coordinator unavailable. Restarting Cuttlely in ${storage_delay}s." >&2
+            sleep "$storage_delay" &
+            inner_pid=$!
+            if [[ "$stopping" -eq 1 ]]; then forward_stop; fi
+            wait "$inner_pid" || true
+            inner_pid=""
+            if [[ "$stopping" -eq 1 ]]; then exit 143; fi
+            storage_delay=$(( storage_delay < 30 ? storage_delay * 2 : 60 ))
+            export CUTTLELY_STORAGE_RECOVERY=1
+            recovery_restart=1
+            continue
+        fi
+        unset CUTTLELY_STORAGE_RECOVERY
         # 76: the server could not get ready with changed server settings. Start it again so safe boot can count the
         # failed start; after two, it puts back the last settings that worked. It never loops: with the settings that
         # last worked, the server does not exit with 76.
@@ -92,8 +111,10 @@ if [[ -f "$SETTINGS_ENV_CLI" ]]; then
     exec {settings_fd}<&-
     if wait "$settings_pid"; then
         :
-    elif [[ "$?" -eq 3 || -n "${CUTTLELY_SERVER_SETTINGS_POSTGRES_URL:-}" ]]; then
-        exit 1
+    else
+        settings_status=$?
+        if [[ "$settings_status" -eq 77 && "${CUTTLELY_STORAGE_RECOVERY:-0}" == 1 ]]; then exit 77; fi
+        if [[ "$settings_status" -eq 3 || -n "${CUTTLELY_SERVER_SETTINGS_POSTGRES_URL:-}" ]]; then exit 1; fi
     fi
 fi
 

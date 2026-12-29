@@ -272,6 +272,22 @@ if (process.argv.includes('--fixture-worker')) {
                     if (!committed) await new Promise((resolve) => setTimeout(resolve, 100))
                 }
                 assert.ok(committed, 'original flow revision was not committed')
+                if (initial === 'new-postgres') {
+                    // Target only this fixture database's storage member, never another connection.
+                    const members =
+                        await client.query(`SELECT pid FROM pg_locks, (SELECT hashtextextended('cuttlely-side-store-instances',516) AS k) key
+                        WHERE locktype='advisory' AND granted AND mode='ShareLock' AND objsubid=1
+                        AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                        AND classid=((k >> 32) & 4294967295)::oid AND objid=(k & 4294967295)::oid`)
+                    assert.equal(members.rowCount, 1)
+                    const exited = once(running.child, 'exit', { signal: AbortSignal.timeout(20000) })
+                    assert.equal(
+                        (await client.query('SELECT pg_terminate_backend($1) AS stopped', [members.rows[0].pid])).rows[0].stopped,
+                        true
+                    )
+                    assert.equal((await exited)[0], 77, 'a lost coordinator requires process replacement')
+                    assert.match(running.logs.join(''), /coordinator_connection_lost/)
+                }
                 await running.stop()
                 running = null
                 if (initial === 'sqlite') {

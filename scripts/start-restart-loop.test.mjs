@@ -123,3 +123,38 @@ cleanup
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['server drained', 'hermes stopped'])
 })
+
+test('coordinator loss replaces the stack with capped backoff and preserves unrelated exit codes', () => {
+    const root = fakeRoot(`
+n=$(cat "$ROOT_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$ROOT_COUNT"
+echo "run $n recovery=\${CUTTLELY_STORAGE_RECOVERY:-0} restarted=\${CUTTLELY_STACK_RESTARTED:-0}"
+if [ "$n" -le 8 ]; then exit 77; fi
+exit 3
+`)
+    const result = spawnSync('bash', ['-c', 'sleep() { echo "delay $1"; }\n' + outer(root)], {
+        env: { PATH: process.env.PATH, ROOT_COUNT: path.join(root, 'count') },
+        timeout: 5000,
+        encoding: 'utf8'
+    })
+    assert.equal(result.status, 3)
+    assert.match(result.stdout, /run 1 recovery=0 restarted=0/)
+    assert.match(result.stdout, /run 9 recovery=1 restarted=1/)
+    assert.deepEqual(
+        [...result.stdout.matchAll(/delay (\d+)/g)].map((m) => Number(m[1])),
+        [2, 4, 8, 16, 32, 60, 60, 60]
+    )
+    assert.doesNotMatch(result.stdout, /apply server settings/)
+})
+
+test('operator stop during coordinator backoff cancels the pending restart', async () => {
+    const root = fakeRoot('echo launched; exit 77\n')
+    const child = spawn('bash', ['-c', outer(root)], { env: { PATH: process.env.PATH }, timeout: 5000 })
+    let out = ''
+    child.stdout.on('data', (chunk) => (out += chunk))
+    child.stderr.on('data', (chunk) => {
+        if (chunk.toString().includes('coordinator')) child.kill('SIGTERM')
+    })
+    const code = await new Promise((resolve) => child.once('close', resolve))
+    assert.equal(code, 143)
+    assert.equal(out.trim(), 'launched')
+})

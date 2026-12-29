@@ -1,6 +1,7 @@
 import { runsInProgress, setStorageJobsStopped } from '../settings/runs'
 import { applicationStorageDependencies } from '../settings/storageDependencies'
 import fs from 'fs'
+import { retryCoordinatorBoot } from '../startup/coordinatorRecovery'
 import { SettingsError } from '../settings/service'
 import type { NextFunction, Request, Response } from 'express'
 import path from 'path'
@@ -129,6 +130,7 @@ export async function registerAppStoreSource<FileStore = unknown>(
             select(source: AppStoreSource | null): Promise<void>
         }
         pausePredictions?: (paused: boolean) => void
+        onCoordinatorLost?: () => void
         worker?: boolean
         newPostgresApplication?: boolean
         fileRoots?: { blobs: string; uploads: string }
@@ -154,6 +156,7 @@ export async function registerAppStoreSource<FileStore = unknown>(
         } catch (error) {
             if (error instanceof Error && (error as Error & { status?: number }).status === 409)
                 throw Object.assign(error, { code: 'STORAGE_START_FAILED' })
+            if (retryCoordinatorBoot(error)) throw error
             throw Object.assign(new Error('Storage selection failed. Restore PostgreSQL connectivity and restart.'), {
                 code: 'STORAGE_START_FAILED'
             })

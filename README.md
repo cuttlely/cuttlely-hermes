@@ -28,6 +28,8 @@ This repository maintains Cuttlely 1.8 with the Hermes runtime. [Cuttlely 2.x](h
 
 [Get started in 10 minutes](https://cuttlely.com/quickstart/) · [Star on GitHub](https://github.com/cuttlely/cuttlely) · [Already have flows? Bring them over](https://cuttlely.com/flowise/)
 
+**Upcoming** · **1.8.3 automatically restarts the supervised Hermes stack after a lost PostgreSQL coordinator session.** [Upgrade guide](./docs/upgrading.md#upgrading-to-183).
+
 **1.8.2 keeps the PostgreSQL storage coordinator active and recognizes equivalent quoted table names.** [Upgrade guide](./docs/upgrading.md#upgrading-to-182).
 
 **1.8.1 fixes PostgreSQL TLS connections in the Hermes runtime.** [PostgreSQL TLS settings](./docs/how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).

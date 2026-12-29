@@ -9,6 +9,7 @@ import { mysqlMigrations } from './database/migrations/mysql'
 import { mariadbMigrations } from './database/migrations/mariadb'
 import { postgresMigrations } from './database/migrations/postgres'
 import logger from './utils/logger'
+import { plainReason } from './startup/databaseHealth'
 
 let appDataSource: DataSource
 
@@ -86,7 +87,7 @@ export const init = async (): Promise<void> => {
                 logger: 'advanced-console',
                 logNotifications: true,
                 poolErrorHandler: (err) => {
-                    logger.error(`Database pool error: ${JSON.stringify(err)}`)
+                    logger.error(`Database pool error: ${plainReason(err)}`)
                 },
                 applicationName: 'Cuttlely'
             })

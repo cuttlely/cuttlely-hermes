@@ -2,6 +2,8 @@
 
 This page covers how Cuttlely is versioned, what counts as a breaking change, and which versions get fixes. The [changelog](../CHANGELOG.md) lists what changed in each release.
 
+Version **1.8.3** adds automatic process replacement for a lost PostgreSQL coordinator session under the Hermes launcher. Standalone services need a restart policy. [Upgrade guide](./upgrading.md#upgrading-to-183).
+
 Version **1.8.2** adds a five-minute heartbeat for the reserved PostgreSQL storage coordinator connection and corrects false missing-table warnings for equivalent quoted names. Recovery after a lost coordinator remains fail-closed and restart-required. [Upgrade guide](./upgrading.md#upgrading-to-182).
 
 Version **1.8.1** updates the Hermes PostgreSQL driver for verified TLS and SCRAM channel binding. [TLS configuration](./how-to/postgres-side-stores.md#postgresql-tls-with-a-supplied-ca).

@@ -260,7 +260,18 @@ test(
                     DATABASE_NAME: database
                 }
             )
-            const wrongKey = boot('wrong-key', { CUTTLELY_SECRETKEY_OVERWRITE: 'wrong-key', FLOWISE_SECRETKEY_OVERWRITE: 'wrong-key' })
+            const disconnected = { [urlKey]: 'postgres://127.0.0.1:1/unused' }
+            assert.equal(boot('cold-offline', disconnected).status, 3)
+            const recovery = { CUTTLELY_STORAGE_RECOVERY: '1' }
+            const retry = boot('retry-offline', { ...recovery, ...disconnected })
+            assert.equal(retry.status, 77)
+            assert.equal(retry.stdout, '')
+            assert.equal(retry.stderr.includes('127.0.0.1'), false)
+            const wrongKey = boot('wrong-key', {
+                ...recovery,
+                CUTTLELY_SECRETKEY_OVERWRITE: 'wrong-key',
+                FLOWISE_SECRETKEY_OVERWRITE: 'wrong-key'
+            })
             assert.equal(wrongKey.status, 3)
             assert.equal(wrongKey.stdout, '')
             assert.ok(wrongKey.stderr.includes('Postgres server settings could not be loaded'))

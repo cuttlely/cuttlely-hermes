@@ -8,7 +8,11 @@ Every PostgreSQL-backed Cuttlely process keeps a reserved database session for t
 
 A heartbeat query has a ten-second timeout and is skipped while that session is busy, so probes do not overlap or build a queue. Connection-loss diagnostics report `driverCode`, `connectionAgeMs`, `lastSuccessfulQueryAgeMs` and, when available, `backendPid`; they omit raw error text and connection details.
 
-The heartbeat does not bypass a maximum connection lifetime or repair a broken network path. If the session is lost, Cuttlely blocks storage work and ordinary API traffic, reports `coordinator_connection_lost`, and returns HTTP 503 from readiness and liveness. Restore connectivity and let the host restart the process so it can reacquire the lock and validate durable storage state. The heartbeat stops when the coordinator fails or closes; Cuttlely does not silently reconnect and reuse lost lock ownership.
+If the session ends, the coordinator reports `coordinator_connection_lost`, blocks ordinary API requests and storage work, and fails both probes with HTTP 503. The heartbeat cannot repair a lost lock. A successful query from the ordinary pool alone cannot reopen traffic.
+
+Starting in 1.8.3, the server allows up to five seconds for requests to drain and caps recovery shutdown at ten seconds. It exits with code 77. The Hermes image and `scripts/start-cuttlely.sh` replace the full stack. Retry delays start at two seconds, double to a maximum of 60 seconds and reset after a five-minute run. A replacement retries transient PostgreSQL startup failures. Invalid installation keys and storage validation failures still stop startup. Direct Node servers and separate queue workers require an external supervisor to restart them on failure.
+
+A replacement obtains a new shared lock and reads the durable storage state. An interrupted upgrade or restore stays gated until the operator follows its recovery procedure. Verify liveness, readiness and a saved flow. Review interrupted work before retrying any action with side effects. If disconnects persist, match the diagnostic timestamps and backend PID to PostgreSQL logs and host events.
 
 For diagnosis, correlate the coordinator's safe driver code and timing information with database and network logs. Keep provider credentials, connection strings and query payloads private. A periodic disconnect can suggest an idle or connection-lifetime policy, but its timing alone does not prove which component closed the connection.
 

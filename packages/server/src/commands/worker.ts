@@ -1,5 +1,6 @@
 // First, before any module reads the environment: the admin settings file (settings/bootstrap.ts).
 import '../settings/bootstrap'
+import { coordinatorRecovery } from '../startup/coordinatorRecovery'
 import logger from '../utils/logger'
 import { QueueManager } from '../queue/QueueManager'
 import { BaseCommand } from './base'
@@ -82,7 +83,14 @@ export default class Worker extends BaseCommand {
         await appDataSource.initialize()
         await verifyInstallationKey(appDataSource, (message) => logger.warn(message))
         if (appDataSource.options.type === 'postgres') {
-            await registerAppStoreSource(appDataSource, logger, undefined, { worker: true, ...applicationFileStorage() })
+            await registerAppStoreSource(appDataSource, logger, undefined, {
+                worker: true,
+                ...applicationFileStorage(),
+                onCoordinatorLost: coordinatorRecovery(
+                    () => this.closeWorkers(),
+                    (message) => logger.warn(message)
+                )
+            })
         }
         await runSupportedMigrations(appDataSource)
         await registerAppCredentialSource(appDataSource)
@@ -125,20 +133,24 @@ export default class Worker extends BaseCommand {
         await this.failExit()
     }
 
+    private async closeWorkers() {
+        const queueManager = QueueManager.getInstance()
+        const predictionWorker = queueManager.getQueue('prediction').getWorker()
+        logger.info(`Shutting down Cuttlely Prediction Worker ${this.predictionWorkerId}...`)
+        await predictionWorker.close()
+
+        const upsertWorker = queueManager.getQueue('upsert').getWorker()
+        logger.info(`Shutting down Cuttlely Upsertion Worker ${this.upsertionWorkerId}...`)
+        await upsertWorker.close()
+
+        const scheduleWorker = queueManager.getQueue('schedule').getWorker()
+        logger.info(`Shutting down Cuttlely Schedule Worker ${this.scheduleWorkerId}...`)
+        await scheduleWorker.close()
+    }
+
     async stopProcess() {
         try {
-            const queueManager = QueueManager.getInstance()
-            const predictionWorker = queueManager.getQueue('prediction').getWorker()
-            logger.info(`Shutting down Cuttlely Prediction Worker ${this.predictionWorkerId}...`)
-            await predictionWorker.close()
-
-            const upsertWorker = queueManager.getQueue('upsert').getWorker()
-            logger.info(`Shutting down Cuttlely Upsertion Worker ${this.upsertionWorkerId}...`)
-            await upsertWorker.close()
-
-            const scheduleWorker = queueManager.getQueue('schedule').getWorker()
-            logger.info(`Shutting down Cuttlely Schedule Worker ${this.scheduleWorkerId}...`)
-            await scheduleWorker.close()
+            await this.closeWorkers()
         } catch (error) {
             logger.error('There was an error shutting down Cuttlely Worker...', error)
             await this.failExit()

@@ -64,6 +64,7 @@ export async function startStorageUpgrade({
     predictionFiles,
     blobTarget = 'postgres',
     versionHistory,
+    onCoordinatorLost,
     onJobsStopped = () => {},
     newPostgresApplication = false,
     heartbeat
@@ -109,6 +110,7 @@ export async function startStorageUpgrade({
     function stage(message) {
         activity = { ...activity, message }
     }
+    let closing = false
     let memberLost = false
     let failure = null
     function maintenance(on) {
@@ -127,11 +129,13 @@ export async function startStorageUpgrade({
         ...heartbeat,
         onLost: (error) => {
             memberLost = true
+            if (closing || failure) return
             fail(
                 'coordinator_connection_lost',
                 'The storage coordinator lost its PostgreSQL connection. Restart Cuttlely to restore service.',
                 monitor.diagnostics(error)
             )
+            onCoordinatorLost?.()
         }
     })
     monitor.start()
@@ -808,6 +812,7 @@ export async function startStorageUpgrade({
             paused: () => Boolean(activity) || progressing(state.phase),
             failure: () => failure,
             close: async () => {
+                closing = true
                 if (monitor.stop()) {
                     // Do not enqueue shutdown unlocks behind a stalled heartbeat.
                     // Destroying the checked-out client releases its session locks.

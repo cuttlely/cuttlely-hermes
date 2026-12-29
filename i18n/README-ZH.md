@@ -21,6 +21,8 @@ Node 20+ 和 Docker
 
 [10 分钟上手](https://cuttlely.com/quickstart/) · [在 GitHub 上加星](https://github.com/cuttlely/cuttlely) · [已有流程？把它们带过来](https://cuttlely.com/flowise/)
 
+**即将发布** · **1.8.3 在 PostgreSQL 协调器连接断开后自动重启受监控的 Hermes 服务。** [升级指南](../docs/upgrading.md#upgrading-to-183).
+
 **1.8.2 保持 PostgreSQL 存储协调器连接活跃，并正确识别引号写法不同的同一表名。** [升级指南](../docs/upgrading.md#upgrading-to-182)。
 
 **1.7.17 可在更换容器后，从 PostgreSQL 恢复已保存的对话、运行时设置和记忆笔记。** [升级指南](../docs/upgrading.md#upgrading-to-1717).
