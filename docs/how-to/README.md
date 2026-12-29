@@ -2,7 +2,7 @@
 
 Step-by-step guides for building, installing, signing in and running Cuttlely. Each guide covers one task. The full docs index, with the reference pages, is the [Docs overview](../README.md).
 
-## Upcoming · New in 1.8.3
+## New in 1.8.3
 
 The Hermes launcher restarts the stack when the PostgreSQL storage coordinator loses its session. [Check recovery and configure standalone workers](./postgres-side-stores.md#coordinator-connection-health).
 

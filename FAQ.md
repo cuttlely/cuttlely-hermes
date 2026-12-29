@@ -1,4 +1,4 @@
-# Cuttlely FAQ (1.8.2)
+# Cuttlely FAQ (1.8.3)
 
 **The visual agent builder, ready for production.** Drag-and-drop agents with real governance and lean context. Open source, Apache-2.0.
 
