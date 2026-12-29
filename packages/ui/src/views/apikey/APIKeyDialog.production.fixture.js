@@ -38,7 +38,7 @@ jest.mock('@/api/apikey', () => ({
     }
 }))
 
-import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { ThemeProvider, createTheme } from '@mui/material/styles'
 import APIKeyDialog from './APIKeyDialog'
 
@@ -177,10 +177,26 @@ it('beginner Call one flow preset validates, fixes missing Harness access, revea
     expect(mockSubmissions.at(-1).resources).toEqual(
         expect.arrayContaining([{ resourceType: 'HARNESS', resourceId: '12121212-1212-4121-8121-121212121206' }])
     )
-    fireEvent.click(screen.getByTitle('Copy API Key'))
-    expect(mockCopy).toHaveBeenCalledWith(mockCreated.apiKey)
-    expect(screen.getByText('Copied!')).toBeTruthy()
-    await waitFor(() => expect(screen.queryByText('Copied!')).toBeNull(), { timeout: 3000 })
+    // Control only the copy confirmation clock. Keep every server request on real time.
+    jest.useFakeTimers()
+    try {
+        fireEvent.click(screen.getByTitle('Copy API Key'))
+        expect(mockCopy).toHaveBeenCalledWith(mockCreated.apiKey)
+        expect(screen.getByText('Copied!')).toBeTruthy()
+        act(() => {
+            jest.advanceTimersByTime(1499)
+        })
+        expect(screen.getByText('Copied!')).toBeTruthy()
+        act(() => {
+            jest.advanceTimersByTime(1)
+        })
+        act(() => {
+            jest.runOnlyPendingTimers()
+        })
+        expect(screen.queryByText('Copied!')).toBeNull()
+    } finally {
+        jest.useRealTimers()
+    }
     expect(screen.getByRole('button', { name: /Copy cURL/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Copy JavaScript/i })).toBeTruthy()
     const executed = await mockHttp(
