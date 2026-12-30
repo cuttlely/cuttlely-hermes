@@ -885,6 +885,11 @@
             "reason": "The bypass test mounts the real router, or reads the real API gate lists, behind the API gate"
         },
         {
+            "from": "packages/server/src/routes/dashflows/field-check.test.ts",
+            "to": "packages/server/src/middlewares/errors/index.ts",
+            "reason": "The Dashflows save test mounts the shared error middleware so a 422 field-problem list and a 409 conflict use the same JSON response as the running server."
+        },
+        {
             "from": "packages/server/src/routes/dashflows/index.test.ts",
             "to": "packages/server/src/errors/appError/index.ts",
             "reason": "Dashflows reuses the existing authenticated API client, report renderer, authorization hook, server errors and logger."
